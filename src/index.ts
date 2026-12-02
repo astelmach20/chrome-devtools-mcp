@@ -9,6 +9,8 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 import {BrowserManager} from './BrowserManager.js';
+import {BrowserTargetController} from './BrowserTargetController.js';
+import {BrowserUseClient} from './browserUse.js';
 import {ConfigParser} from './config/ConfigParser.js';
 import {ConfigWatcher} from './config/ConfigWatcher.js';
 import {
@@ -29,6 +31,7 @@ import {
   type RegisteredTool,
   type Root,
   type Transport,
+  zod,
 } from './third_party/index.js';
 import {ToolHandler} from './ToolHandler.js';
 import type {AnyToolDefinition} from './tools/ToolDefinition.js';
@@ -50,6 +53,33 @@ import {VERSION} from './version.js';
  * slow client sends late still land.
  */
 const ROOTS_REQUEST_TIMEOUT = 5_000;
+
+const browserOpenShape = {
+    target: zod
+      .enum(['local', 'remote'])
+      .describe(
+        'local: Chrome on this machine (localhost, private network, local dev). remote: a Browser Use cloud browser (public websites).',
+      ),
+    timeoutMinutes: zod
+      .number()
+      .int()
+      .min(1)
+      .max(240)
+      .optional()
+      .describe(
+        'Remote only. Minutes until Browser Use stops the browser even if browser_close is never called. Default 15.',
+      ),
+    profileId: zod
+      .string()
+      .optional()
+      .describe('Remote only. Browser Use profile id with saved logins.'),
+    proxyCountryCode: zod
+      .string()
+      .optional()
+      .describe('Remote only. Proxy country code, e.g. us or de.'),
+};
+const browserOpenSchema = zod.object(browserOpenShape).strict();
+const browserCloseSchema = zod.object({}).strict();
 
 export interface McpServerOptions {
   browserManager: BrowserManager;
@@ -88,10 +118,22 @@ export class McpServer {
   #idleTimer?: IdleTimer;
   #idleCloseAbortController?: AbortController;
   #tools = new Map<string, ToolEntry>();
+  #targetController: BrowserTargetController;
+  #targetTools = new Map<
+    string,
+    (args: Record<string, unknown>) => Promise<string>
+  >();
 
   private constructor(config: ServerConfig, options: McpServerOptions) {
     this.#config = config;
     this.#browserManager = options.browserManager;
+    this.#targetController = new BrowserTargetController({
+      pause: () => this.#taskRunner.pause(),
+      teardownBrowser: () => this.#teardownBrowser('the browser was closed'),
+      setTarget: target => this.#browserManager.setTarget(target),
+      connect: () => this.#browserManager.ensureBrowser(),
+      createClient: () => BrowserUseClient.fromEnv(),
+    });
     const serverArgs = this.#config.resolved;
     if (serverArgs.idleTimeout !== undefined) {
       this.#idleTimer = new IdleTimer({
@@ -169,6 +211,10 @@ export class McpServer {
     name: string,
     args: Record<string, unknown> = {},
   ): Promise<CallToolResult> {
+    const targetTool = this.#targetTools.get(name);
+    if (targetTool) {
+      return await this.#callTargetTool(targetTool, args);
+    }
     const toolHandler = this.#tools.get(name)?.handler;
     if (!toolHandler) {
       return {
@@ -308,10 +354,17 @@ export class McpServer {
       logger?.('Failed to dispose context', err);
     }
     this.#heapSnapshotManager.dispose();
-    await Promise.allSettled([
+    const results = await Promise.allSettled([
       this.#browserManager.close(),
+      this.#targetController.shutdown(),
       this.server.close(),
     ]);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        logger?.('Failed to close cleanly', result.reason);
+        console.error('[chrome-devtools-mcp] Failed to close cleanly', result.reason);
+      }
+    }
   }
 
   [Symbol.dispose](): void {
@@ -338,7 +391,63 @@ export class McpServer {
     for (const tool of createTools(this.#config.resolved)) {
       this.#registerTool(tool);
     }
+    this.#registerTargetTools();
     this.#setToolCallRequestHandler();
+  }
+
+  async #teardownBrowser(reason: string): Promise<void> {
+    if (this.#context) {
+      await this.#context.releaseScreencasts(reason);
+      await this.#context.releasePerformanceTrace(reason);
+      this.#context.onBrowserClosed();
+    }
+    await this.#browserManager.close();
+  }
+
+  #registerTargetTools(): void {
+    const open = async (args: Record<string, unknown>) =>
+      await this.#targetController.open(browserOpenSchema.parse(args));
+    const close = async (args: Record<string, unknown>) => {
+      browserCloseSchema.parse(args);
+      return await this.#targetController.close();
+    };
+    this.server.registerTool(
+      'browser_open',
+      {
+        description:
+          'Chooses which browser all other tools drive. target "local" uses Chrome on this machine (for localhost and private apps); target "remote" starts a Browser Use cloud browser (for public websites) that bills until browser_close. Opening a target closes the previous browser.',
+        inputSchema: browserOpenShape,
+        annotations: {readOnlyHint: false, openWorldHint: true},
+      },
+      args => this.#callTargetTool(open, args),
+    );
+    this.server.registerTool(
+      'browser_close',
+      {
+        description:
+          'Closes the current browser. A remote Browser Use browser is stopped so it stops billing. Always call this when browsing is done.',
+        inputSchema: {},
+        annotations: {readOnlyHint: false, openWorldHint: true},
+      },
+      () => this.#callTargetTool(close),
+    );
+    this.#targetTools.set('browser_open', open);
+    this.#targetTools.set('browser_close', close);
+  }
+
+  async #callTargetTool(
+    run: (args: Record<string, unknown>) => Promise<string>,
+    args: Record<string, unknown> = {},
+  ): Promise<CallToolResult> {
+    this.#idleCloseAbortController?.abort();
+    try {
+      return {content: [{type: 'text', text: await run(args)}]};
+    } catch (err) {
+      return {
+        content: [{type: 'text', text: getErrorMessage(err)}],
+        isError: true,
+      };
+    }
   }
 
   #combinedRoots(): Root[] | undefined {
@@ -488,6 +597,14 @@ export class McpServer {
    */
   #setToolCallRequestHandler(): void {
     this.server.server.setRequestHandler('tools/call', async (request, ctx) => {
+      const targetTool = this.#targetTools.get(request.params.name);
+      if (targetTool) {
+        const result = await this.#callTargetTool(
+          targetTool,
+          request.params.arguments,
+        );
+        return this.server.server.projectCallToolResult(result, undefined);
+      }
       const entry = this.#tools.get(request.params.name);
       if (!entry) {
         throw new ProtocolError(

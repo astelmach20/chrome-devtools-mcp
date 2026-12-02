@@ -112,7 +112,17 @@ async function loadPuppeteer(): Promise<PuppeteerNode> {
   return puppeteer;
 }
 
+/**
+ * Which browser the next connection goes to. `local` follows the server
+ * config (launch or connect); `remote` connects to a CDP endpoint chosen at
+ * runtime, e.g. a cloud browser.
+ */
+export type BrowserTarget =
+  | {kind: 'local'}
+  | {kind: 'remote'; wsEndpoint: string};
+
 export class BrowserManager {
+  #target: BrowserTarget = {kind: 'local'};
   #browser?: Browser;
   #browserMode?: 'launched' | 'connected';
   #initPromise?: Promise<Browser>;
@@ -301,7 +311,22 @@ export class BrowserManager {
     this.#forgetCurrentBrowser();
   }
 
+  get target(): BrowserTarget {
+    return this.#target;
+  }
+
+  /**
+   * Points the next browser connection at `target`. Callers must close the
+   * current browser first, so no tool keeps using the previous one.
+   */
+  setTarget(target: BrowserTarget): void {
+    this.#target = target;
+  }
+
   async #initBrowser(isAborted: () => boolean): Promise<Browser> {
+    if (this.#target.kind === 'remote') {
+      return await this.#connect(isAborted, this.#target.wsEndpoint);
+    }
     if (
       this.#config.resolved.browserUrl ||
       this.#config.resolved.wsEndpoint ||
@@ -452,12 +477,16 @@ export class BrowserManager {
     }
   }
 
-  async #connect(isAborted: () => boolean): Promise<Browser> {
+  async #connect(
+    isAborted: () => boolean,
+    remoteWsEndpoint?: string,
+  ): Promise<Browser> {
+    const config = this.#config.resolved;
+    const browserURL = remoteWsEndpoint ? undefined : config.browserUrl;
+    const wsEndpoint = remoteWsEndpoint ?? config.wsEndpoint;
+    const wsHeaders = remoteWsEndpoint ? undefined : config.wsHeaders;
+    const isAutoConnect = remoteWsEndpoint ? false : config.autoConnect;
     const {
-      browserUrl: browserURL,
-      wsEndpoint,
-      wsHeaders,
-      autoConnect: isAutoConnect,
       userDataDir,
       blockedUrlPattern: blocklist,
       allowedUrlPattern: allowlist,

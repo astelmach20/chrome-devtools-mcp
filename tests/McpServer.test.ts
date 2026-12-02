@@ -1514,6 +1514,8 @@ async function getToolsWithFilteredCategories(
       definedNames.push(tool.name);
     }
   }
+  // Registered by McpServer itself rather than src/tools.
+  definedNames.push('browser_close', 'browser_open');
   return definedNames;
 }
 

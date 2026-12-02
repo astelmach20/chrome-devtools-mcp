@@ -176,6 +176,8 @@ ts_library("mcp_lib") {
 
   sources = [
     "BrowserManager.ts",
+    "BrowserTargetController.ts",
+    "browserUse.ts",
     "LogpointManager.ts",
     "McpContext.ts",
     "McpPage.ts",
