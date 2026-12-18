@@ -167,6 +167,14 @@ export const click: PageToolFactory = definePageTool(() => ({
     try {
       const result = await request.page.waitForEventsAfterAction(
         async signal => {
+          await request.page.animateAction(
+            {
+              type: 'click',
+              element: handle,
+              dblClick: request.params.dblClick,
+            },
+            {signal},
+          );
           if (
             shouldSelectNativeOption &&
             (await selectNativeSelectOption(handle, signal))
@@ -220,6 +228,12 @@ export const clickAt: PageToolFactory = definePageTool(() => ({
   handler: async (request, response) => {
     const page = request.page;
     const result = await waitForEventsAfterRawInput(page, async () => {
+      await page.animateAction({
+        type: 'click',
+        x: request.params.x,
+        y: request.params.y,
+        dblClick: request.params.dblClick,
+      });
       await page.pptrPage.mouse.click(request.params.x, request.params.y, {
         count: request.params.dblClick ? 2 : 1,
       });
@@ -268,6 +282,10 @@ export const hover: PageToolFactory = definePageTool(() => ({
     try {
       const result = await request.page.waitForEventsAfterAction(
         async signal => {
+          await request.page.animateAction(
+            {type: 'hover', element: handle},
+            {signal},
+          );
           await handle.asLocator().hover({signal});
         },
       );
@@ -357,6 +375,10 @@ async function fillFormElements(
         // We assume that combobox needs to be handled as select if it has
         // role='combobox' and option children.
         if (aXNode && aXNode.role === 'combobox' && hasOptionChildren(aXNode)) {
+          await page.animateAction(
+            {type: 'fill', element: handle, value, kind: 'select'},
+            {signal},
+          );
           await raceWithSignal(
             selectOption(handle, aXNode, value, signal),
             signal,
@@ -377,6 +399,10 @@ async function fillFormElements(
 
           if (isToggle) {
             if (['true', 'false'].includes(value)) {
+              await page.animateAction(
+                {type: 'fill', element: handle, value, kind: 'toggle'},
+                {signal},
+              );
               await handle.asLocator().fill(value === 'true', {signal});
             } else {
               throw new Error(
@@ -384,6 +410,10 @@ async function fillFormElements(
               );
             }
           } else {
+            await page.animateAction(
+              {type: 'fill', element: handle, value, kind: 'text'},
+              {signal},
+            );
             // Increase timeout for longer input values.
             const timeoutPerChar = 10; // ms
             const fillTimeout =
@@ -467,6 +497,11 @@ export const typeText: PageToolFactory = definePageTool(() => ({
     const page = request.page;
     const submitKey = request.params.submitKey;
     const result = await waitForEventsAfterRawInput(page, async () => {
+      await page.animateAction({
+        type: 'type_text',
+        text: request.params.text,
+        submitKey,
+      });
       await page.pptrPage.keyboard.type(request.params.text);
       if (submitKey) {
         await page.pptrPage.keyboard.press(submitKey);
@@ -504,6 +539,11 @@ export const drag: PageToolFactory = definePageTool(() => ({
     using toHandle = await request.page.getElementByUid(request.params.to_uid);
 
     const result = await waitForEventsAfterRawInput(request.page, async () => {
+      await request.page.animateAction({
+        type: 'drag',
+        from: fromHandle,
+        to: toHandle,
+      });
       await fromHandle.drag(toHandle);
       await new Promise(resolve => setTimeout(resolve, 50));
       await toHandle.drop(fromHandle);
@@ -615,6 +655,12 @@ export const uploadFile: PageToolFactory = definePageTool(() => ({
       uid,
     )) as ElementHandle<HTMLInputElement>;
 
+    await request.page.animateAction({
+      type: 'upload_file',
+      element: handle,
+      fileCount: filePaths.length,
+    });
+
     try {
       await handle.uploadFile(...filePaths);
     } catch (err) {
@@ -678,6 +724,10 @@ export const pressKey: PageToolFactory = definePageTool(() => ({
     const [key, ...modifiers] = request.params.key;
 
     const result = await waitForEventsAfterRawInput(page, async () => {
+      await page.animateAction({
+        type: 'press_key',
+        keys: [...modifiers, key],
+      });
       const heldModifiers: KeyInput[] = [];
       try {
         for (const modifier of modifiers) {

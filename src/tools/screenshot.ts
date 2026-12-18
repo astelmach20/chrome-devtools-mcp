@@ -226,7 +226,6 @@ export const screenshot: PageToolFactory = definePageTool(
         // `getElementByUid` mints a fresh ElementHandle per call, so dispose it
         // once the capture is done to avoid leaking a remote object for the life
         // of the page's execution context.
-        let screenshot: Uint8Array;
 
         // Compute a downscale clip when --screenshot-max-width or
         // --screenshot-max-height is set and the source exceeds either bound.
@@ -255,34 +254,43 @@ export const screenshot: PageToolFactory = definePageTool(
           );
         }
 
-        if (clip) {
-          // page.screenshot with clip lets the CDP scale param downscale the
-          // capture for viewport, full-page and element shots alike. We rely on
-          // Puppeteer's default of captureBeyondViewport=true when a clip is
-          // present so element/full-page captures below the fold still work.
-          screenshot = await page.screenshot({
-            type: format,
-            quality,
-            optimizeForSpeed: true,
-            omitBackground: request.params.omitBackground,
-            clip,
-          });
-        } else if (element) {
-          screenshot = await element.screenshot({
-            type: format,
-            quality,
-            optimizeForSpeed: true,
-            omitBackground: request.params.omitBackground,
-          });
-        } else {
-          screenshot = await page.screenshot({
+        const capture = async (): Promise<Uint8Array> => {
+          if (clip) {
+            // page.screenshot with clip lets the CDP scale param downscale the
+            // capture for viewport, full-page and element shots alike. We rely on
+            // Puppeteer's default of captureBeyondViewport=true when a clip is
+            // present so element/full-page captures below the fold still work.
+            return await page.screenshot({
+              type: format,
+              quality,
+              optimizeForSpeed: true,
+              omitBackground: request.params.omitBackground,
+              clip,
+            });
+          }
+          if (element) {
+            return await element.screenshot({
+              type: format,
+              quality,
+              optimizeForSpeed: true,
+              omitBackground: request.params.omitBackground,
+            });
+          }
+          return await page.screenshot({
             type: format,
             fullPage,
             quality,
             optimizeForSpeed: true,
             omitBackground: request.params.omitBackground,
           });
-        }
+        };
+
+        const screenshot = await request.page.withHiddenActionOverlay(capture);
+        await request.page.animateAction({
+          type: 'screenshot',
+          element,
+          fullPage,
+        });
 
         if (request.params.uid) {
           response.appendResponseLine(

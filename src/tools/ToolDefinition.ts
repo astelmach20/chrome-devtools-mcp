@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {PageActionAnimation} from '../ActionAnimator.js';
 import {categoryToFlagName} from '../config/category-options.js';
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {
@@ -556,6 +557,11 @@ export type ContextPage = Readonly<{
   setScreenRecorder(data: ScreenRecorderData | null): void;
   isRunningPerformanceTrace(): boolean;
   setIsRunningPerformanceTrace(x: boolean): void;
+  animateAction(
+    action: PageActionAnimation,
+    options?: {signal?: AbortSignal},
+  ): Promise<void>;
+  withHiddenActionOverlay<T>(fn: () => Promise<T>): Promise<T>;
   waitForEventsAfterAction(
     action: (signal: AbortSignal) => Promise<unknown>,
     options?: {

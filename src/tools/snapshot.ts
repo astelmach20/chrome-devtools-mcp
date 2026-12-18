@@ -43,6 +43,7 @@ in the DevTools Elements panel (if any).`,
     filePath: true,
   },
   handler: async (request, response) => {
+    await request.page.animateAction({type: 'snapshot'});
     response.includeSnapshot({
       verbose: request.params.verbose ?? false,
       filePath: request.params.filePath,
@@ -82,11 +83,14 @@ export const waitFor: PageToolFactory = definePageTool(() => ({
   verifyFilesSchema: {},
   handler: async (request, response) => {
     const page = request.page;
+    await page.animateAction({type: 'wait_start', text: request.params.text});
+    let found = false;
     try {
       await page.waitForTextOnPage(request.params.text, {
         timeout: request.params.timeout,
         visible: request.params.visible,
       });
+      found = true;
     } catch (error) {
       const {TimeoutError} = await loadBrowser();
       if (error instanceof TimeoutError) {
@@ -98,6 +102,8 @@ export const waitFor: PageToolFactory = definePageTool(() => ({
         );
       }
       throw error;
+    } finally {
+      await page.animateAction({type: 'wait_end', found});
     }
 
     response.appendResponseLine(

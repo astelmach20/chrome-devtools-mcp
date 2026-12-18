@@ -194,6 +194,10 @@ export const newPage: ToolFactory = defineTool((args: ParsedArguments) => {
         throw error;
       }
 
+      await page.animateAction({
+        type: 'navigate_end',
+        navigationType: 'url',
+      });
       response.setIncludePages(true);
       response.setListThirdPartyDeveloperTools();
     },
@@ -272,11 +276,18 @@ export const navigatePage: PageToolFactory = definePageTool(
           initScriptId = identifier;
         }
 
+        const navigationType = request.params.type;
+        await page.animateAction({
+          type: 'navigate_start',
+          navigationType,
+          url: request.params.url,
+        });
+
         try {
           const action = request.params.handleBeforeUnload ?? 'accept';
           const result = await page.waitForEventsAfterAction(
             async () => {
-              switch (request.params.type) {
+              switch (navigationType) {
                 case 'url':
                   if (!request.params.url) {
                     throw new Error(
@@ -346,6 +357,10 @@ export const navigatePage: PageToolFactory = definePageTool(
             );
             page.clearDialog();
           }
+          await page.animateAction({
+            type: 'navigate_end',
+            navigationType,
+          });
         } finally {
           if (initScriptId) {
             await page.pptrPage

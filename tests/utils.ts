@@ -259,6 +259,7 @@ export async function withMcpContext(
     McpContext.resetWorkerIdsForTesting();
     const parsedArgs = createMockParsedArguments(args);
     const serverConfig = createMockServerConfig({
+      actionAnimations: args.actionAnimations ?? Boolean(options.debug),
       ...args,
       ...stripUndefined({
         performanceCrux: options.performanceCrux,

@@ -213,6 +213,10 @@ export class ServerConfig implements ReadonlyServerConfig {
       }
     }
 
+    if (explicitArgs.actionAnimations === undefined) {
+      resolvedArgs.actionAnimations = !resolvedArgs.headless;
+    }
+
     if (env['CI'] || env['CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS']) {
       if (!options?.suppressUsageStatisticsNotice) {
         console.error(

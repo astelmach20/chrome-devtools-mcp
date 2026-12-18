@@ -175,6 +175,7 @@ ts_library("mcp_lib") {
   runs_in = "node"
 
   sources = [
+    "ActionAnimator.ts",
     "BrowserManager.ts",
     "LogpointManager.ts",
     "McpContext.ts",

@@ -9,6 +9,7 @@ import {describe, it} from 'node:test';
 
 import sinon from 'sinon';
 
+import {ActionAnimator} from '../src/ActionAnimator.js';
 import {UncaughtError} from '../src/collectors/PageCollector.js';
 import type {ReadonlyServerConfig} from '../src/config/ServerConfig.js';
 import type {TargetUniverse} from '../src/devtools/DevtoolsUtils.js';
@@ -2885,6 +2886,46 @@ describe('McpPage logpoints', () => {
 
     mcpPage.dispose();
 
+    sinon.assert.calledOnce(dispose);
+  });
+});
+
+describe('McpPage action animations', () => {
+  it('skips animations when actionAnimations is disabled', async () => {
+    const animate = sinon.stub(ActionAnimator.prototype, 'animate').resolves();
+    const pptrPage = createMockPuppeteerPage();
+    const target = createMockPuppeteerTarget({page: pptrPage});
+    const mcpPage = new McpPage(target, 1, {
+      config: createMockServerConfig({actionAnimations: false}),
+      locatorClass: Locator,
+    });
+    await mcpPage.init();
+
+    await mcpPage.animateAction({type: 'snapshot'});
+
+    sinon.assert.notCalled(animate);
+  });
+
+  it('delegates animations when enabled and skips when a dialog is open', async () => {
+    const animate = sinon.stub(ActionAnimator.prototype, 'animate').resolves();
+    const dispose = sinon.stub(ActionAnimator.prototype, 'dispose');
+    const pptrPage = createMockPuppeteerPage();
+    pptrPage.isClosed.returns(false);
+    const target = createMockPuppeteerTarget({page: pptrPage});
+    const mcpPage = new McpPage(target, 1, {
+      config: createMockServerConfig({actionAnimations: true}),
+      locatorClass: Locator,
+    });
+    await mcpPage.init();
+
+    await mcpPage.animateAction({type: 'snapshot'});
+    sinon.assert.calledOnceWithExactly(animate, {type: 'snapshot'}, undefined);
+
+    pptrPage.emit('dialog', createMockDialog({message: 'Alert'}));
+    await mcpPage.animateAction({type: 'snapshot'});
+    sinon.assert.calledOnce(animate);
+
+    mcpPage.dispose();
     sinon.assert.calledOnce(dispose);
   });
 });

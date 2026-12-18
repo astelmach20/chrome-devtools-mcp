@@ -162,9 +162,36 @@ describe('ServerConfig', () => {
     it('keeps explicit values and fills in defaults', () => {
       const args = ServerConfig.applyDefaults({headless: true}, {env: {}});
       assert.strictEqual(args.headless, true);
+      assert.strictEqual(args.actionAnimations, false);
       assert.strictEqual(args.isolated, false);
       assert.strictEqual(args.channel, 'stable');
       assert.strictEqual(args.categoryExtensions, undefined);
+    });
+
+    it('defaults actionAnimations to true in visible mode and allows explicit overrides', () => {
+      assert.strictEqual(
+        ServerConfig.applyDefaults({}, {env: {}}).actionAnimations,
+        true,
+      );
+      assert.strictEqual(
+        ServerConfig.applyDefaults({headless: true}, {env: {}})
+          .actionAnimations,
+        false,
+      );
+      assert.strictEqual(
+        ServerConfig.applyDefaults(
+          {headless: true, actionAnimations: true},
+          {env: {}},
+        ).actionAnimations,
+        true,
+      );
+      assert.strictEqual(
+        ServerConfig.applyDefaults(
+          {headless: false, actionAnimations: false},
+          {env: {}},
+        ).actionAnimations,
+        false,
+      );
     });
 
     it('drops unknown CLI keys that are not in mcpOptions', () => {

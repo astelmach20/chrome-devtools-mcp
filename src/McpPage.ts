@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {ActionAnimator, type PageActionAnimation} from './ActionAnimator.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import {DevToolsCommentBridge} from './devtools/DevToolsCommentBridge.js';
 import {
@@ -236,6 +237,7 @@ export class McpPage implements ContextPage {
   #config: ReadonlyServerConfig;
   #commentBridge?: DevToolsCommentBridge;
   #networkOverrideManager?: NetworkOverrideManager;
+  #actionAnimator?: ActionAnimator;
 
   constructor(
     target: Target,
@@ -918,6 +920,32 @@ export class McpPage implements ContextPage {
     return new WaitForHelper(this.pptrPage, cpuMultiplier, networkMultiplier);
   }
 
+  #getActionAnimator(): ActionAnimator {
+    this.#actionAnimator ??= new ActionAnimator(this.pptrPage);
+    return this.#actionAnimator;
+  }
+
+  async animateAction(
+    action: PageActionAnimation,
+    options?: {signal?: AbortSignal},
+  ): Promise<void> {
+    if (
+      !this.#config.resolved.actionAnimations ||
+      this.isClosed() ||
+      this.getDialog()
+    ) {
+      return;
+    }
+    await this.#getActionAnimator().animate(action, options);
+  }
+
+  async withHiddenActionOverlay<T>(fn: () => Promise<T>): Promise<T> {
+    if (!this.#actionAnimator || !this.#config.resolved.actionAnimations) {
+      return await fn();
+    }
+    return await this.#actionAnimator.withHiddenOverlay(fn);
+  }
+
   waitForEventsAfterAction(
     action: (signal: AbortSignal) => Promise<unknown>,
     options?: {
@@ -947,6 +975,8 @@ export class McpPage implements ContextPage {
       });
     }
     this.#pptrPage?.off('dialog', this.#dialogHandler);
+    this.#actionAnimator?.dispose();
+    this.#actionAnimator = undefined;
     void this.#networkOverrideManager?.dispose();
     this.#networkCollector?.dispose();
     this.#consoleCollector?.dispose();

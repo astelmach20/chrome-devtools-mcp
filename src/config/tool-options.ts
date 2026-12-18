@@ -13,6 +13,7 @@ interface ToolOption extends YargsOptions {
 }
 
 export interface ToolArguments {
+  actionAnimations: boolean;
   screenshotFormat: 'jpeg' | 'png' | 'webp';
   screenshotQuality?: number;
   screenshotMaxWidth?: number;
@@ -25,6 +26,14 @@ export type ToolOptions = McpOptionsFor<ToolArguments, ToolOption>;
  * Options that change the default behavior of tools.
  */
 export const toolOptions: ToolOptions = {
+  actionAnimations: {
+    type: 'boolean',
+    default: true,
+    description:
+      'Show animated cursor and visual feedback overlays on the page during browser actions (clicks, hovers, typing, drags, navigation, screenshots, snapshots, and waits). Defaults to true in visible mode and false in --headless mode.',
+    defaultDescription: 'true unless --headless is set',
+    reloadable: true,
+  },
   screenshotFormat: {
     type: 'string',
     default: 'png',

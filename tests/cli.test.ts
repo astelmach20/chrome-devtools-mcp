@@ -77,6 +77,7 @@ describe('cli args parsing', () => {
     sourceMaps: true,
     maxNavigationSaved: 3,
     clearcutIncludePidHeader: false,
+    actionAnimations: true,
     screenshotFormat: 'png',
     slim: false,
     viaCli: false,

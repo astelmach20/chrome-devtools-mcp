@@ -452,6 +452,8 @@ export function createMockMcpPage(
     await action(new AbortController().signal);
     return {};
   });
+  page.animateAction.resolves();
+  page.withHiddenActionOverlay.callsFake(async fn => await fn());
   page.getWebMcpTools.returns([]);
   page.getLatestConsoleMessageId.returns(0);
   page.getConsoleDataAfter.returns([]);
