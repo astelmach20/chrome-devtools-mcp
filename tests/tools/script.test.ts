@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import {readFile} from 'node:fs/promises';
@@ -10,7 +8,6 @@ import os from 'node:os';
 import path from 'node:path';
 import {describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
-
 import sinon from 'sinon';
 
 import {TextSnapshot} from '../../src/TextSnapshot.js';
@@ -18,7 +15,13 @@ import {zod} from '../../src/third_party/index.js';
 import {installExtension} from '../../src/tools/extensions.js';
 import {evaluateScript} from '../../src/tools/script.js';
 import {WaitForHelper} from '../../src/utils/WaitForHelper.js';
-import {createHandlerMocks, createMockParsedArguments} from '../mocks.js';
+import {
+  createHandlerMocks,
+  createMockElementHandle,
+  createMockMcpWorker,
+  createMockParsedArguments,
+  createMockWebWorker,
+} from '../mocks.js';
 import {serverHooks} from '../server.js';
 import {
   assertNoServiceWorkerReported,
@@ -44,7 +47,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 10);
       });
     });
@@ -216,6 +219,134 @@ describe('script', () => {
 
       sinon.assert.calledOnce(page.waitForEventsAfterAction);
     });
+    it(
+      'rejects a pending evaluation when the request is cancelled',
+      {timeout: 5_000},
+      async () => {
+        const {page, response, context, args} = createHandlerMocks();
+        const controller = new AbortController();
+        const {promise: started, resolve} = Promise.withResolvers<void>();
+        page.pptrPage.evaluate.callsFake(() => {
+          resolve();
+          return new Promise<never>(() => {});
+        });
+
+        const evaluation = evaluateScript(args).handler(
+          {params: {function: String(() => 1)}, signal: controller.signal},
+          response,
+          context,
+        );
+        await started;
+        controller.abort();
+
+        await assert.rejects(evaluation, {name: 'AbortError'});
+      },
+    );
+    it(
+      'rejects a pending service worker evaluation when the request is cancelled',
+      {timeout: 5_000},
+      async () => {
+        const {context, response} = createHandlerMocks();
+        const worker = createMockWebWorker();
+        worker.evaluateHandle.resolves(createMockElementHandle().handle);
+        const {promise: started, resolve} = Promise.withResolvers<void>();
+        worker.evaluate.callsFake(() => {
+          resolve();
+          return new Promise<never>(() => {});
+        });
+        context.getWorkerById.returns(createMockMcpWorker({worker}));
+        const controller = new AbortController();
+
+        const evaluation = evaluateScript(
+          createMockParsedArguments({categoryExtensions: true}),
+        ).handler(
+          {
+            params: {function: String(() => 1), serviceWorkerId: 'sw-1'},
+            signal: controller.signal,
+          },
+          response,
+          context,
+        );
+        await started;
+        controller.abort();
+
+        await assert.rejects(evaluation, {name: 'AbortError'});
+      },
+    );
+    it('evaluates in a service worker without loading an unloaded selected page', async () => {
+      const {page, response, context} = createHandlerMocks();
+      page.target.isUnloaded.returns(true);
+      const worker = createMockWebWorker();
+      worker.evaluate.resolves(JSON.stringify(1));
+      context.getWorkerById.returns(createMockMcpWorker({worker}));
+
+      await evaluateScript(
+        createMockParsedArguments({categoryExtensions: true}),
+      ).handler(
+        {
+          params: {function: String(() => 1), serviceWorkerId: 'sw-1'},
+        },
+        response,
+        context,
+      );
+
+      sinon.assert.notCalled(page.init);
+      sinon.assert.notCalled(page.waitForEventsAfterAction);
+      sinon.assert.calledOnce(worker.evaluate);
+    });
+    it('does not start an evaluation for an already cancelled request', async () => {
+      const {page, response, context, args} = createHandlerMocks();
+      const controller = new AbortController();
+      controller.abort();
+
+      await assert.rejects(
+        evaluateScript(args).handler(
+          {params: {function: String(() => 1)}, signal: controller.signal},
+          response,
+          context,
+        ),
+        {name: 'AbortError'},
+      );
+
+      sinon.assert.notCalled(page.pptrPage.evaluateHandle);
+    });
+    for (const {format, source, evaluated} of [
+      {format: 'function', source: '() => 1', evaluated: '(\n() => 1\n)'},
+      {format: 'script', source: '1 + 1', evaluated: '1 + 1'},
+    ] satisfies Array<{
+      format: 'function' | 'script';
+      source: string;
+      evaluated: string;
+    }>) {
+      it(`skips the second ${format} CDP call on abort`, async () => {
+        const {page, response, context, args} = createHandlerMocks();
+        const controller = new AbortController();
+        const {handle} = createMockElementHandle();
+        const disposed = new Promise<void>(resolve => {
+          handle.dispose.callsFake(async () => resolve());
+        });
+        page.pptrPage.evaluateHandle.callsFake(async () => {
+          controller.abort();
+          return handle;
+        });
+
+        await assert.rejects(
+          evaluateScript(args).handler(
+            {params: {function: source, format}, signal: controller.signal},
+            response,
+            context,
+          ),
+          {name: 'AbortError'},
+        );
+        await disposed;
+
+        sinon.assert.calledOnceWithExactly(
+          page.pptrPage.evaluateHandle,
+          evaluated,
+        );
+        sinon.assert.notCalled(page.pptrPage.evaluate);
+      });
+    }
     it('loads function source from a local file', async () => {
       const {page, response, context, args} = createHandlerMocks();
       const sourcePath = path.join(os.tmpdir(), 'function.js');
@@ -348,6 +479,37 @@ describe('script', () => {
         }
       });
     });
+    it('still awaits a navigation when waitForStableDom is false', async () => {
+      await withMcpContext(async (response, context, args) => {
+        server.addHtmlRoute('/nav-start', html`<main>start</main>`);
+        server.addHtmlRoute('/nav-target', html`<main>navigated</main>`);
+        // Start on the same origin so the script's navigation reuses the
+        // renderer process instead of doing a slow cross-process swap from
+        // about:blank which can exceed the navigation timeout.
+        await context
+          .getSelectedMcpPage()
+          .pptrPage.goto(server.getRoute('/nav-start'));
+        const url = server.getRoute('/nav-target');
+        await evaluateScript(args).handler(
+          {
+            params: {
+              function: `() => {
+                location.href = '${url}';
+              }`,
+              waitForStableDom: false,
+            },
+          },
+          response,
+          context,
+        );
+        const result = await response.handle(context);
+        const textContent = getTextContent(result.content[0]);
+        assert.ok(
+          textContent.includes(`Page navigated to ${url}`),
+          `Expected the navigation to be awaited and reported, got: ${textContent}`,
+        );
+      });
+    });
     it('runs in selected page', async () => {
       await withMcpContext(async (response, context, args) => {
         await evaluateScript(args).handler(
@@ -358,7 +520,7 @@ describe('script', () => {
           context,
         );
 
-        let lineEvaluation = response.responseLines.at(2)!;
+        let lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), '');
 
         const page = await context.newPage();
@@ -377,7 +539,7 @@ describe('script', () => {
           context,
         );
 
-        lineEvaluation = response.responseLines.at(2)!;
+        lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 'New Page');
       });
     });
@@ -403,7 +565,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.deepEqual(JSON.parse(lineEvaluation), {
           scripts: [],
         });
@@ -428,7 +590,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 'Works');
       });
     });
@@ -451,7 +613,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), false);
       });
     });
@@ -474,7 +636,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 'John Doe');
       });
     });
@@ -497,7 +659,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 'Works');
       });
     });
@@ -524,7 +686,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 'test');
       });
     });
@@ -551,7 +713,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), true);
       });
     });
@@ -581,7 +743,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 'I am iframe button');
       });
     });
@@ -652,7 +814,7 @@ describe('script', () => {
             context,
           );
 
-          const lineEvaluation = response.responseLines.at(2)!;
+          const lineEvaluation = response.responseLines[2];
           assert.strictEqual(JSON.parse(lineEvaluation), 'has-chrome');
 
           response.resetResponseLineForTesting();

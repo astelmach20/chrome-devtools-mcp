@@ -171,6 +171,11 @@ The Chrome DevTools MCP server supports the following configuration option:
   - **Type:** boolean
   - **Default:** `true`
 
+- **`--devtoolsComments`/ `--devtools-comments`**
+  Whether to enable DevTools comments tools. Use --no-devtools-comments to disable.
+  - **Type:** boolean
+  - **Default:** `true`
+
 - **`--experimentalDevtools`/ `--experimental-devtools`**
   Whether to enable automation over DevTools targets. This exposes the DevTools UI to input tools, including the Console, which can evaluate JavaScript in the inspected page. --no-javascript-evaluation does not restrict this path.
   - **Type:** boolean
@@ -195,15 +200,6 @@ The Chrome DevTools MCP server supports the following configuration option:
   Whether to include all kinds of pages such as webviews or background pages as pages.
   - **Type:** boolean
   - **Default:** `false`
-
-- **`--experimentalScreencast`/ `--experimental-screencast`**
-  Use the legacy ffmpeg-based screencast implementation instead of the built-in Chrome recorder. Install ffmpeg https://www.ffmpeg.org/download.html and ensure it is available in the MCP server PATH. This option is deprecated and will be removed in favour of dependency-free screencast commands that are available by default.
-  - **Type:** boolean
-  - **Default:** `false`
-
-- **`--experimentalFfmpegPath`/ `--experimental-ffmpeg-path`**
-  Path to ffmpeg executable for legacy screencast recording (requires --experimentalScreencast).
-  - **Type:** string
 
 - **`--screencastFps`/ `--screencast-fps`, `--experimentalScreencastFps`**
   Frames per second to use for screencast recording. Lower values reduce file size and encoding load.

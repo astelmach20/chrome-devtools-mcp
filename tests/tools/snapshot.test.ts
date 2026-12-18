@@ -1,12 +1,9 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
 import {McpResponse} from '../../src/McpResponse.js';
@@ -28,7 +25,13 @@ describe('snapshot', () => {
     it('includes a snapshot with parameters', async () => {
       const {page, context, response, args} = createHandlerMocks();
       await takeSnapshot(args).handler(
-        {params: {verbose: true, filePath: 'custom/path.txt'}, page},
+        {
+          params: {
+            verbose: true,
+            filePath: 'custom/path.txt',
+          },
+          page,
+        },
         response,
         context,
       );

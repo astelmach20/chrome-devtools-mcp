@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 /**
  * Sinon-based mock factories for McpPage, McpContext, McpResponse and
@@ -26,7 +24,6 @@ import './setupDevTools.js';
 
 import {ChildProcess} from 'node:child_process';
 import {PassThrough} from 'node:stream';
-
 import sinon from 'sinon';
 
 import type {ParsedArguments} from '../src/config/mcp-options.js';
@@ -36,7 +33,6 @@ import {McpContext} from '../src/McpContext.js';
 import {McpPage} from '../src/McpPage.js';
 import {McpResponse} from '../src/McpResponse.js';
 import {McpWorker, type WorkerType} from '../src/McpWorker.js';
-import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
 import type {
   DuplicateStringGroup,
   HeapSnapshotAggregate,
@@ -47,7 +43,6 @@ import type {
   HeapSnapshotDiff,
   HeapSnapshotDiffObject,
 } from '../src/processors/HeapSnapshotManager.js';
-import type {Result, RunnerResult} from '../src/third_party/index.js';
 import {
   Accessibility,
   CdpBrowser,
@@ -85,6 +80,8 @@ import {
   type Realm,
   type SerializedAXNode,
 } from '../src/third_party/browser.js';
+import type {Result, RunnerResult} from '../src/third_party/index.js';
+import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
 
 export type MockPuppeteerPage = sinon.SinonStubbedInstance<Page> & {
   webmcp: sinon.SinonStubbedInstance<WebMCP>;
@@ -282,10 +279,8 @@ export function createMockPuppeteerPage(): MockPuppeteerPage {
   stubEventEmitter(page);
 
   // mainFrame() must return a stable object so tests can pass it back into
-  // page.emit('framenavigated', mainFrame) and have it recognized as the
-  // same frame instance across calls. It needs real on/off/emit so the
-  // PageCollector can subscribe to FrameNavigatedWithinDocument and tests
-  // can trigger it.
+  // page.emit('framenavigatednewdocument', mainFrame) and have it recognized
+  // as the same frame instance across calls.
   const mainFrameStub = sinon.createStubInstance(CdpFrame);
   mainFrameStub.page.returns(pptrPage);
   stubEventEmitter(mainFrameStub);
@@ -368,7 +363,7 @@ export function createMockWebMCPTool(options: {
   return tool;
 }
 
-export abstract class MockTarget extends Target {
+export class MockTarget extends Target {
   override asPage(): Promise<Page> {
     throw new Error('Not implemented');
   }
@@ -390,6 +385,10 @@ export abstract class MockTarget extends Target {
   override opener(): Target | undefined {
     return undefined;
   }
+  override close(): Promise<void> {
+    throw new Error('Not implemented');
+  }
+  // eslint-disable-next-line @devtools/no-underscored-properties -- Matches Puppeteer Target._getTargetInfo.
   _getTargetInfo(): Protocol.Target.TargetInfo {
     throw new Error('Not implemented');
   }
@@ -402,17 +401,27 @@ export function createMockPuppeteerTarget(
     title?: string;
     type?: TargetType;
     subtype?: string;
+    isUnloaded?: boolean;
+    parent?: Target;
   } = {},
 ): sinon.SinonStubbedInstance<MockTarget> {
   const target = sinon.createStubInstance(MockTarget);
+  const isUnloaded = options.isUnloaded ?? false;
+  const subtype = options.subtype ?? (isUnloaded ? 'unloaded' : undefined);
   const page = options.page ?? createMockPuppeteerPage();
   page.target.returns(target);
-  target.page.resolves(page);
-  target.asPage.resolves(page);
-  target.type.returns(options.type ?? TargetType.PAGE);
-  if (options.subtype !== undefined) {
-    Object.assign(target, {subtype: () => options.subtype});
+  target.page.resolves(isUnloaded ? null : page);
+  if (isUnloaded) {
+    target.asPage.rejects(new Error('The tab target has no page.'));
+  } else {
+    target.asPage.resolves(page);
   }
+  target.load.resolves(page);
+  target.close.resolves();
+  target.type.returns(options.type ?? TargetType.PAGE);
+  target.subtype.returns(subtype);
+  target.isUnloaded.returns(isUnloaded);
+  target.parent.returns(options.parent);
   target.url.returns(options.url ?? 'https://example.com');
   target._getTargetInfo.returns({
     targetId: '<mock-target-id>',
@@ -421,7 +430,7 @@ export function createMockPuppeteerTarget(
     url: options.url ?? 'https://example.com',
     attached: true,
     canAccessOpener: false,
-    ...(options.subtype ? {subtype: options.subtype} : {}),
+    ...(subtype ? {subtype} : {}),
   });
   return target;
 }
@@ -447,6 +456,7 @@ export function createMockMcpPage(
   });
   page.url.callsFake(() => pptrPage.url());
   page.getTitle.returns('');
+  page.isUnloaded.callsFake(() => target.isUnloaded());
   page.isClosed.callsFake(() => Boolean(pptrPage.isClosed()));
   page.waitForEventsAfterAction.callsFake(async action => {
     await action(new AbortController().signal);
@@ -502,6 +512,7 @@ export function createMockElementHandle(): {
 } {
   const handle =
     sinon.createStubInstance<ElementHandle<Element>>(ElementHandle);
+  handle.backendNodeId = sinon.stub();
   handle.remoteObject.returns({type: 'object', objectId: '<mock-object-id>'});
   handle.dispose.resolves();
   const locator = sinon.createStubInstance<Locator<Element>>(Locator);

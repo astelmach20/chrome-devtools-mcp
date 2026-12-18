@@ -1,16 +1,13 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
+import {Client, InMemoryTransport} from '@modelcontextprotocol/client';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import {afterEach, describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
-
-import {Client, InMemoryTransport} from '@modelcontextprotocol/client';
 import sinon from 'sinon';
 
 import {BrowserManager} from '../src/BrowserManager.js';
@@ -23,7 +20,7 @@ import {getIssueDescription} from '../src/devtools/issueDescriptions.js';
 import {McpServer} from '../src/index.js';
 import {McpContext} from '../src/McpContext.js';
 import {ClearcutLogger} from '../src/telemetry/ClearcutLogger.js';
-import {ScreenRecorder} from '../src/third_party/browser.js';
+import {CdpScreenRecording} from '../src/third_party/browser.js';
 import {ToolHandler} from '../src/ToolHandler.js';
 import type {ToolCategory} from '../src/tools/categories.js';
 import type {ToolDefinition} from '../src/tools/ToolDefinition.js';
@@ -352,6 +349,23 @@ describe('McpServer', () => {
       }
     });
 
+    it('forwards the signal of a direct call to the tool handler', async () => {
+      const handle = sinon
+        .stub(ToolHandler.prototype, 'handle')
+        .resolves({content: []});
+      const {server} = await createTestServer();
+      const {signal} = new AbortController();
+
+      await server.callTool('list_pages', {}, {signal});
+
+      sinon.assert.calledOnceWithExactly(
+        handle,
+        {},
+        sinon.match({signal: sinon.match.same(signal)}),
+      );
+      await server.close();
+    });
+
     it('returns an error for unknown tool names', async () => {
       const {server, browserManager} = await createTestServer();
 
@@ -668,6 +682,12 @@ describe('McpServer', () => {
     it('can disable javascript evaluation tools', async () => {
       const names = await listToolNames(['--no-javascript-evaluation']);
       assert.ok(!names.includes('evaluate_script'));
+    });
+
+    it('can disable devtools comments tools', async () => {
+      const names = await listToolNames(['--no-devtools-comments']);
+      assert.ok(!names.includes('open_devtools'));
+      assert.ok(!names.includes('get_devtools_comments'));
     });
   });
 
@@ -1233,7 +1253,7 @@ describe('McpServer', () => {
 
       const {promise: recorderStopped, resolve: finishRecorderStop} =
         Promise.withResolvers<void>();
-      const recorder = sinon.createStubInstance(ScreenRecorder);
+      const recorder = sinon.createStubInstance(CdpScreenRecording);
       recorder.stop.returns(recorderStopped);
       mcpPage.setScreenRecorder({recorder, filePath: '/tmp/idle-video.mp4'});
 

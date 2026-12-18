@@ -1,14 +1,12 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
+import {TargetType} from '../../src/third_party/browser.js';
 import {WaitForHelper} from '../../src/utils/WaitForHelper.js';
 import {
   createMockDialog,
@@ -56,6 +54,24 @@ describe('WaitForHelper', () => {
 
     assert.strictEqual(result.dialogHandled, false);
     assert.strictEqual(clock.countTimers(), 0);
+  });
+
+  it('accepts a prompt with an empty response', async () => {
+    const pptrPage = createMockPuppeteerPage();
+    pptrPage.url.returns('https://example.com');
+    pptrPage.waitForNavigation.returns(Promise.withResolvers<null>().promise);
+    const dialog = createMockDialog({type: 'prompt'});
+    const helper = new WaitForHelper(pptrPage, 1, 1);
+
+    const result = await helper.waitForEventsAfterAction(
+      async () => {
+        pptrPage.emit('dialog', dialog);
+      },
+      {handleDialog: '', expectNavigationIn: 0},
+    );
+
+    sinon.assert.calledOnceWithExactly(dialog.accept, '');
+    assert.strictEqual(result.dialogHandled, true);
   });
 
   it('does not stall when an action opens a dialog without handleDialog', async () => {
@@ -285,5 +301,73 @@ describe('WaitForHelper', () => {
 
     assert.strictEqual(result.openedPages?.has(popupTarget), true);
     assert.strictEqual(pptrPage.listenerCount('popup'), 0);
+  });
+
+  it('normalizes popup targets to their tab parent', async () => {
+    const pptrPage = createMockPuppeteerPage();
+    pptrPage.url.returns('https://example.com');
+    pptrPage.waitForNavigation.returns(Promise.withResolvers<null>().promise);
+    const popupPage = createMockPuppeteerPage();
+    const popupTabTarget = createMockPuppeteerTarget({
+      page: popupPage,
+      type: TargetType.TAB,
+    });
+    const popupPageTarget = createMockPuppeteerTarget({
+      page: popupPage,
+      type: TargetType.PAGE,
+      parent: popupTabTarget,
+    });
+    popupPage.target.returns(popupPageTarget);
+    const helper = new WaitForHelper(pptrPage, 1, 1);
+
+    const result = await helper.waitForEventsAfterAction(
+      async () => {
+        pptrPage.emit('popup', popupPage);
+      },
+      {waitForStableDom: false, expectNavigationIn: 0},
+    );
+
+    assert.strictEqual(result.openedPages?.has(popupTabTarget), true);
+    assert.strictEqual(result.openedPages?.has(popupPageTarget), false);
+    assert.strictEqual(pptrPage.listenerCount('popup'), 0);
+  });
+
+  it('reports a new document from the dedicated event and cleans the listener up', async () => {
+    const pptrPage = createMockPuppeteerPage();
+    pptrPage.url.returns('https://example.com');
+    pptrPage.waitForNavigation.returns(Promise.withResolvers<null>().promise);
+    const helper = new WaitForHelper(pptrPage, 1, 1);
+
+    const result = await helper.waitForEventsAfterAction(
+      async () => {
+        assert.strictEqual(
+          pptrPage.listenerCount('framenavigatednewdocument'),
+          1,
+        );
+        pptrPage.emit('framenavigatednewdocument', pptrPage.mainFrame());
+      },
+      {waitForStableDom: false, expectNavigationIn: 0},
+    );
+
+    assert.strictEqual(result.navigatedToUrl, 'https://example.com');
+    assert.strictEqual(result.sameDocument, false);
+    assert.strictEqual(pptrPage.listenerCount('framenavigatednewdocument'), 0);
+  });
+
+  it('ignores same-document navigations when reporting a new document', async () => {
+    const pptrPage = createMockPuppeteerPage();
+    pptrPage.url.returns('https://example.com');
+    pptrPage.waitForNavigation.returns(Promise.withResolvers<null>().promise);
+    const helper = new WaitForHelper(pptrPage, 1, 1);
+
+    const result = await helper.waitForEventsAfterAction(
+      async () => {
+        pptrPage.emit('framenavigatedsamedocument', pptrPage.mainFrame());
+      },
+      {waitForStableDom: false, expectNavigationIn: 0},
+    );
+
+    assert.strictEqual(result.navigatedToUrl, undefined);
+    assert.strictEqual(result.sameDocument, undefined);
   });
 });

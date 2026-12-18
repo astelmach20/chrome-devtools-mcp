@@ -1,14 +1,13 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import {pathToFileURL} from 'node:url';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
-import {zod} from '../third_party/index.js';
 import type {Frame, JSHandle, Page, WebWorker} from '../third_party/browser.js';
+import {zod} from '../third_party/index.js';
+import {raceWithSignal} from '../utils/raceWithSignal.js';
 
 import {ToolCategory} from './categories.js';
 import {
@@ -143,20 +142,25 @@ Example with arguments: \`(el) => el.innerText\`
           }
 
           const worker = await getWebWorker(context, serviceWorkerId);
-          const result = await context
-            .getSelectedMcpPage()
-            .waitForEventsAfterAction(
-              async () => {
-                await performEvaluation(worker, source, format, [], response, {
-                  filePath,
-                  context,
-                });
-              },
-              // Service workers cannot interact with the DOM, so never wait for it.
-              {handleDialog: dialogAction ?? 'accept', waitForStableDom: false},
-            );
+          const evaluate = async (): Promise<void> => {
+            await performEvaluation(worker, source, format, [], response, {
+              filePath,
+              context,
+              signal: request.signal,
+            });
+          };
+          const selectedPage = context.getSelectedMcpPage();
+          if (selectedPage.isUnloaded()) {
+            await evaluate();
+            return;
+          }
+          const result = await selectedPage.waitForEventsAfterAction(
+            evaluate,
+            // Service workers cannot interact with the DOM, so never wait for it.
+            {handleDialog: dialogAction ?? 'accept', waitForStableDom: false},
+          );
           if (result.dialogHandled) {
-            context.getSelectedMcpPage().clearDialog();
+            selectedPage.clearDialog();
           }
           response.attachWaitForResult(result);
           return;
@@ -205,6 +209,7 @@ Example with arguments: \`(el) => el.innerText\`
               {
                 filePath,
                 context,
+                signal: request.signal,
               },
             );
           },
@@ -245,23 +250,22 @@ const resolveScriptSource = async (
   }
 };
 
-const performEvaluation = async (
+const evaluate = async (
   evaluatable: Evaluatable,
   source: string,
   format: 'function' | 'script',
   args: Array<JSHandle<unknown>>,
-  response: Response,
-  options: {context: Context; filePath?: string},
-): Promise<void> => {
-  let result: string | undefined;
+  signal: AbortSignal | undefined,
+): Promise<string | undefined> => {
   if (format === 'function') {
     const functionSource = source.trimEnd().replace(/;$/, '');
     using fn = await evaluatable.evaluateHandle<
       [],
       () => (...args: unknown[]) => unknown
     >(`(\n${functionSource}\n)`);
+    signal?.throwIfAborted();
     // Normalize non-Error values inside the page callback (serialized by Puppeteer) so CDP preserves the message.
-    result = await evaluatable.evaluate(
+    return await evaluatable.evaluate(
       async (fn, ...args) => {
         try {
           return JSON.stringify(await fn(...args));
@@ -290,10 +294,27 @@ const performEvaluation = async (
       fn,
       ...args,
     );
-  } else {
-    using value = await evaluatable.evaluateHandle(source);
-    result = await evaluatable.evaluate(value => JSON.stringify(value), value);
   }
+  using value = await evaluatable.evaluateHandle(source);
+  signal?.throwIfAborted();
+  return await evaluatable.evaluate(value => JSON.stringify(value), value);
+};
+
+const performEvaluation = async (
+  evaluatable: Evaluatable,
+  source: string,
+  format: 'function' | 'script',
+  args: Array<JSHandle<unknown>>,
+  response: Response,
+  options: {context: Context; filePath?: string; signal?: AbortSignal},
+): Promise<void> => {
+  const {signal} = options;
+  signal?.throwIfAborted();
+  const evaluation = evaluate(evaluatable, source, format, args, signal);
+  // The page may never settle the evaluation, so stop waiting on cancellation.
+  const result = signal
+    ? await raceWithSignal(evaluation, signal)
+    : await evaluation;
 
   if (options.filePath) {
     const data = new TextEncoder().encode(result ?? 'undefined');

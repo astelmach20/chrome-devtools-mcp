@@ -1,23 +1,141 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
 import {runCli} from '../../src/daemon/chrome-devtools-cli.js';
 import type {DaemonStatusResult} from '../../src/daemon/types.js';
 import type {CallToolResult} from '../../src/third_party/index.js';
 import {VERSION} from '../../src/version.js';
+
 import {createCliMocks} from './cli-mocks.js';
 
 const SESSION_ID = 'aabbccdd-1122-3344-5566-77889900aabb';
 
 describe('chrome-devtools CLI', () => {
+  describe('argument errors', () => {
+    for (const {name, args, error, usage} of [
+      {
+        name: 'shows trace flags for extra positional arguments',
+        args: ['performance_start_trace', '1', 'false', 'false'],
+        error: 'Unknown arguments: false, false',
+        usage: 'performance_start_trace <pageId> [--reload] [--autoStop]',
+      },
+      {
+        name: 'shows a missing required positional argument',
+        args: ['close_heapsnapshot'],
+        error: 'Not enough non-option arguments: got 0, need at least 1',
+        usage: 'close_heapsnapshot <filePath>',
+      },
+      {
+        name: 'does not suggest positional arguments as flags',
+        args: ['close_heapsnapshot', './snap.heapsnapshot', '--file'],
+        error: 'Unknown argument: file',
+        usage: 'close_heapsnapshot <filePath>',
+      },
+      {
+        name: 'does not suggest --filePath for the suffix --path',
+        args: ['performance_start_trace', '1', '--path'],
+        error: 'Unknown argument: path',
+        usage: 'performance_start_trace <pageId>',
+      },
+    ]) {
+      it(name, async () => {
+        const mocks = createCliMocks();
+
+        const exitCode = await runCli(args, mocks.options);
+
+        assert.strictEqual(exitCode, 1);
+        sinon.assert.notCalled(mocks.isDaemonRunning);
+        sinon.assert.notCalled(mocks.sendCommand);
+        sinon.assert.calledTwice(mocks.consoleError);
+        sinon.assert.calledWithExactly(
+          mocks.consoleError.firstCall,
+          'Error:',
+          error,
+        );
+        sinon.assert.calledWithExactly(
+          mocks.consoleError.secondCall,
+          sinon.match(`Usage: chrome-devtools ${usage}`),
+        );
+      });
+    }
+
+    it('suggests matching tool flags after a leading session option', async () => {
+      const mocks = createCliMocks();
+
+      const exitCode = await runCli(
+        [
+          '--sessionId',
+          SESSION_ID,
+          'get_heapsnapshot_details',
+          './snap.heapsnapshot',
+          '--page',
+          '1',
+        ],
+        mocks.options,
+      );
+
+      assert.strictEqual(exitCode, 1);
+      sinon.assert.notCalled(mocks.isDaemonRunning);
+      sinon.assert.notCalled(mocks.sendCommand);
+      sinon.assert.calledThrice(mocks.consoleError);
+      sinon.assert.calledWithExactly(
+        mocks.consoleError.firstCall,
+        'Error:',
+        'Unknown argument: page',
+      );
+      sinon.assert.calledWithExactly(
+        mocks.consoleError.secondCall,
+        sinon
+          .match('Usage: chrome-devtools get_heapsnapshot_details <filePath>')
+          .and(sinon.match('[--pageIdx] [--pageSize]')),
+      );
+      sinon.assert.calledWithExactly(
+        mocks.consoleError.thirdCall,
+        'Matching flags: --pageIdx, --pageSize',
+      );
+    });
+
+    for (const {input, expected} of [
+      {input: 'AutoSt', expected: 'autoStop'},
+      {input: 'autostop', expected: 'autoStop'},
+      {input: 'filepath', expected: 'filePath'},
+    ]) {
+      it(`suggests --${expected} for --${input}`, async () => {
+        const mocks = createCliMocks();
+
+        const exitCode = await runCli(
+          ['performance_start_trace', '1', `--${input}`],
+          mocks.options,
+        );
+
+        assert.strictEqual(exitCode, 1);
+        sinon.assert.notCalled(mocks.isDaemonRunning);
+        sinon.assert.notCalled(mocks.sendCommand);
+        sinon.assert.calledThrice(mocks.consoleError);
+        sinon.assert.calledWithExactly(
+          mocks.consoleError.firstCall,
+          'Error:',
+          `Unknown argument: ${input}`,
+        );
+        sinon.assert.calledWithExactly(
+          mocks.consoleError.secondCall,
+          sinon.match(
+            'Usage: chrome-devtools performance_start_trace <pageId>',
+          ),
+        );
+        sinon.assert.calledWithExactly(
+          mocks.consoleError.thirdCall,
+          `Matching flags: --${expected}`,
+        );
+      });
+    }
+  });
+
   describe('auto-start on tool commands', () => {
     it('does not forward emulate viewport tool arg to daemon startup flags on auto-start', async () => {
       const mocks = createCliMocks();
@@ -60,6 +178,7 @@ describe('chrome-devtools CLI', () => {
           },
         },
         SESSION_ID,
+        180_000,
       );
       sinon.assert.calledOnceWithExactly(
         mocks.handleResponse,
@@ -96,6 +215,7 @@ describe('chrome-devtools CLI', () => {
           },
         },
         SESSION_ID,
+        180_000,
       );
     });
 
@@ -129,6 +249,7 @@ describe('chrome-devtools CLI', () => {
           },
         },
         SESSION_ID,
+        180_000,
       );
     });
 
@@ -241,6 +362,91 @@ describe('chrome-devtools CLI', () => {
         error,
       );
     });
+
+    for (const args of [
+      ['--rpc-timeout', '5m', 'type_text', '1', '--hello'],
+      ['type_text', '1', '--hello', '--rpcTimeout=5m'],
+    ]) {
+      it(`passes --rpc-timeout to sendCommand but not to the tool for ${args.join(' ')}`, async () => {
+        const mocks = createCliMocks();
+        mocks.isDaemonRunning.returns(true);
+
+        const exitCode = await runCli(
+          ['--sessionId', SESSION_ID, ...args],
+          mocks.options,
+        );
+
+        assert.strictEqual(exitCode, 0);
+        sinon.assert.calledOnceWithExactly(
+          mocks.sendCommand,
+          {
+            method: 'invoke_tool',
+            tool: 'type_text',
+            args: {pageId: 1, text: '--hello'},
+          },
+          SESSION_ID,
+          300_000,
+        );
+      });
+    }
+
+    it('does not add the --timeout of a tool to the RPC timeout', async () => {
+      const mocks = createCliMocks();
+      mocks.isDaemonRunning.returns(true);
+
+      const exitCode = await runCli(
+        [
+          '--sessionId',
+          SESSION_ID,
+          'new_page',
+          'about:blank',
+          '--timeout=240000',
+        ],
+        mocks.options,
+      );
+
+      assert.strictEqual(exitCode, 0);
+      sinon.assert.calledOnceWithExactly(
+        mocks.sendCommand,
+        {
+          method: 'invoke_tool',
+          tool: 'new_page',
+          args: {url: 'about:blank', timeout: 240_000},
+        },
+        SESSION_ID,
+        180_000,
+      );
+    });
+
+    for (const {value, message} of [
+      {
+        value: '=0s',
+        message:
+          'Invalid rpc-timeout "0s". Expected a positive integer followed by s, m or h, for example 90s, 30m or 2h.',
+      },
+      {
+        value: '',
+        message: 'Not enough arguments following: rpc-timeout',
+      },
+    ]) {
+      it(`rejects --rpc-timeout${value} without calling the tool`, async () => {
+        const mocks = createCliMocks();
+
+        const exitCode = await runCli(
+          ['--sessionId', SESSION_ID, 'list_pages', `--rpc-timeout${value}`],
+          mocks.options,
+        );
+
+        assert.strictEqual(exitCode, 1);
+        sinon.assert.notCalled(mocks.isDaemonRunning);
+        sinon.assert.notCalled(mocks.sendCommand);
+        sinon.assert.calledOnceWithExactly(
+          mocks.consoleError,
+          'Error:',
+          message,
+        );
+      });
+    }
   });
 
   describe('start', () => {
@@ -295,6 +501,7 @@ describe('chrome-devtools CLI', () => {
       assert.strictEqual(exitCode, 1);
       sinon.assert.notCalled(mocks.startDaemon);
       sinon.assert.notCalled(mocks.stopDaemon);
+      sinon.assert.calledTwice(mocks.consoleError);
       sinon.assert.calledWithExactly(
         mocks.consoleError.firstCall,
         'Error:',
@@ -452,10 +659,15 @@ describe('chrome-devtools CLI', () => {
       assert.strictEqual(exitCode, 1);
       sinon.assert.notCalled(mocks.startDaemon);
       sinon.assert.notCalled(mocks.sendCommand);
+      sinon.assert.calledTwice(mocks.consoleError);
       sinon.assert.calledWithExactly(
         mocks.consoleError.firstCall,
         'Error:',
         'Unknown argument: constructor',
+      );
+      sinon.assert.calledWithExactly(
+        mocks.consoleError.secondCall,
+        sinon.match("Run 'chrome-devtools --help'"),
       );
     });
   });
@@ -847,6 +1059,7 @@ describe('chrome-devtools CLI', () => {
             mocks.sendCommand,
             {method: 'invoke_tool', tool: 'list_pages', args: {}},
             testCase.expectedSessionId,
+            180_000,
           );
         });
 
@@ -874,6 +1087,7 @@ describe('chrome-devtools CLI', () => {
             mocks.sendCommand,
             {method: 'invoke_tool', tool: 'list_pages', args: {}},
             testCase.expectedSessionId,
+            180_000,
           );
         });
       });

@@ -1,12 +1,9 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
 import type {Target} from '../../src/third_party/browser.js';
@@ -21,13 +18,7 @@ import {serverHooks} from '../server.js';
 import {getTextContent, withMcpContext} from '../utils.js';
 
 function isPrimaryPageTarget(target: Target, url: string): boolean {
-  if (target.type() !== 'page' || target.url() !== url) {
-    return false;
-  }
-  if ('subtype' in target && typeof target.subtype === 'function') {
-    return !target.subtype();
-  }
-  return true;
+  return target.type() === 'page' && !target.subtype() && target.url() === url;
 }
 
 // The `PWA` CDP domain is only available over a pipe connection, which

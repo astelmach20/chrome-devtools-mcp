@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import type {Argv, Options, PositionalOptions} from 'yargs';
 
@@ -106,6 +104,7 @@ export type OptionKind = 'boolean' | 'array' | 'text' | 'value';
 export const GLOBAL_CLI_OPTIONS: ReadonlyMap<string, OptionKind> = new Map([
   ['sessionId', 'value'],
   ['outputFormat', 'value'],
+  ['rpcTimeout', 'value'],
   ['help', 'boolean'],
   ['version', 'boolean'],
 ]);

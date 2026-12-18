@@ -1,15 +1,19 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
+import {pathToFileURL} from 'node:url';
+import {isDeepStrictEqual} from 'node:util';
+
+import {BROWSER_CONNECTION_TIMEOUT_MS as TOOL_CALL_TIMEOUT_MS} from './config/browser-options.js';
+import {categoryToFlagName} from './config/category-options.js';
 import type {ParsedArguments} from './config/mcp-options.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import type {McpContext} from './McpContext.js';
 import type {McpPage} from './McpPage.js';
 import type {McpResponse, DataFormat} from './McpResponse.js';
 import {ClearcutLogger} from './telemetry/ClearcutLogger.js';
+import type {Browser} from './third_party/browser.js';
 import {
   DisposableStack,
   ProtocolError,
@@ -17,9 +21,7 @@ import {
   zod,
   type CallToolResult,
 } from './third_party/index.js';
-import type {Browser} from './third_party/browser.js';
 import {labels} from './tools/categories.js';
-import {categoryToFlagName} from './config/category-options.js';
 import {
   isAvailableInMode,
   isBrowserlessTool,
@@ -36,9 +38,8 @@ import {getErrorMessage, toError} from './utils/errorHandling.js';
 import {fileUrlToPathWithPosixFallback} from './utils/files.js';
 import {logger} from './utils/logger.js';
 import {raceWithSignal} from './utils/raceWithSignal.js';
+import {raceWithTimeout} from './utils/raceWithTimeout.js';
 import type {TaskQueue} from './utils/TaskRunner.js';
-import {pathToFileURL} from 'node:url';
-import {isDeepStrictEqual} from 'node:util';
 import {isLocalBrowserEndpoint} from './utils/url.js';
 
 /**
@@ -54,7 +55,7 @@ import {isLocalBrowserEndpoint} from './utils/url.js';
  * WebSocket keep-alive configured in BrowserManager#connect(), which rejects
  * the in-flight CDP calls and fires `disconnected`.
  */
-export const TOOL_CALL_TIMEOUT_MS = 60_000;
+export {TOOL_CALL_TIMEOUT_MS};
 
 class ToolCallTimeoutError extends Error {}
 
@@ -339,35 +340,13 @@ export class ToolHandler {
   }
 
   /**
-   * Races a promise against TOOL_CALL_TIMEOUT_MS and signal abort, calling
-   * onTimeout() only if the timer wins, never on abort.
-   * The loser of the race is left running — there is no way to
-   * cancel a pending connect/launch — but since nothing is left awaiting it,
-   * it cannot block subsequent tool calls.
+   * The timeout error `#runBrowserTool` reports when the browser connection
+   * deadline wins. Kept on the instance because the message names the tool.
    */
-  async #raceWithTimeout<T>(
-    promise: Promise<T>,
-    onTimeout: () => void,
-    signal: AbortSignal,
-  ): Promise<T> {
-    const timeoutError = new ToolCallTimeoutError(
+  #connectionTimeoutError(): ToolCallTimeoutError {
+    return new ToolCallTimeoutError(
       `Tool "${this.#tool.name}" timed out after ${TOOL_CALL_TIMEOUT_MS}ms waiting for the browser connection to be established. The connection attempt will be retried automatically on the next tool call.`,
     );
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(timeoutError), TOOL_CALL_TIMEOUT_MS);
-      timer.unref?.();
-    });
-    try {
-      return await raceWithSignal(Promise.race([promise, timeout]), signal);
-    } catch (err) {
-      if (err === timeoutError) {
-        onTimeout();
-      }
-      throw err;
-    } finally {
-      clearTimeout(timer);
-    }
   }
 
   #dataFormat(serverArgs: ParsedArguments): DataFormat {
@@ -393,7 +372,7 @@ export class ToolHandler {
     try {
       await validateToolFiles(tool, params, context, true);
       signal.throwIfAborted();
-      await tool.handler({params}, response, context);
+      await tool.handler({params, signal}, response, context);
     } catch (err) {
       signal.throwIfAborted();
       response.setError(toError(err));
@@ -416,17 +395,15 @@ export class ToolHandler {
       pageUrl: string | undefined,
     ) => void,
   ): ReturnType<McpResponse['handle']> {
-    // ensureBrowser() has no cancellation mechanism, so this timeout only
-    // stops us from waiting — the attempt itself keeps running abandoned.
-    // abandonPendingBrowserAttemptOnTimeout() tells BrowserManager to
-    // discard that attempt if it succeeds later instead of handing it to a
-    // subsequent caller — see BrowserManager#abandonPendingAttempt()'s doc
-    // comment for the full mechanism.
-    const browser = await this.#raceWithTimeout(
-      context.ensureBrowser(),
-      () => this.abandonPendingBrowserAttemptOnTimeout(),
+    // The manager uses the same deadline for the opening WebSocket handshake.
+    // If other initialization work outlives it, discard the abandoned attempt.
+    const deadline = performance.now() + TOOL_CALL_TIMEOUT_MS;
+    const browser = await raceWithTimeout(context.ensureBrowser(deadline), {
+      timeoutMs: Math.ceil(deadline - performance.now()),
+      createError: () => this.#connectionTimeoutError(),
       signal,
-    );
+      onTimeout: () => this.abandonPendingBrowserAttemptOnTimeout(),
+    });
     logger?.(`${tool.name} browser: resolved`);
     if (context.consumeReconnectNotice()) {
       response.setReconnectNotice();
@@ -455,6 +432,7 @@ export class ToolHandler {
           {
             params,
             page,
+            signal,
           },
           response,
           context,
@@ -463,6 +441,7 @@ export class ToolHandler {
         await tool.handler(
           {
             params,
+            signal,
           },
           response,
           context,

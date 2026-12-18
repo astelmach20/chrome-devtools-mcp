@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -10,7 +8,13 @@ import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 
+import type {UncaughtError} from './collectors/PageCollector.js';
+import {ServiceWorkerCollector} from './collectors/ServiceWorkerCollector.js';
+import type {ParsedArguments} from './config/mcp-options.js';
+import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import {overrideDevToolsGlobals} from './devtools/DevtoolsUtils.js';
+import {McpPage} from './McpPage.js';
+import {McpWorker} from './McpWorker.js';
 import type {
   HeapSnapshotManager,
   HeapSnapshotAggregateData,
@@ -20,10 +24,7 @@ import type {
   HeapEdgesQueryOptions,
   HeapQueryOptions,
 } from './processors/HeapSnapshotManager.js';
-import {McpPage} from './McpPage.js';
-import type {UncaughtError} from './collectors/PageCollector.js';
-import {ServiceWorkerCollector} from './collectors/ServiceWorkerCollector.js';
-import {Mutex, type Root} from './third_party/index.js';
+import type {TraceResult} from './processors/PerformanceTrace.js';
 import {
   Locator,
   type Browser,
@@ -42,8 +43,7 @@ import {
   type Extension,
   type DevTools,
 } from './third_party/browser.js';
-import type {ParsedArguments} from './config/mcp-options.js';
-import type {ReadonlyServerConfig} from './config/ServerConfig.js';
+import {Mutex, type Root} from './third_party/index.js';
 import {ToolCategory} from './tools/categories.js';
 import {
   CLOSE_PAGE_ERROR,
@@ -54,9 +54,7 @@ import {
   type DevToolsData,
   type SupportedExtensions,
 } from './tools/ToolDefinition.js';
-import type {TraceResult} from './processors/PerformanceTrace.js';
 import type {Logger} from './types.js';
-import {McpWorker} from './McpWorker.js';
 import {
   fileUrlToPathWithPosixFallback,
   getTempFilePath,
@@ -67,6 +65,8 @@ import {
   fetchWithValidatedRedirects,
   validateUrlNotBlocked,
 } from './utils/network.js';
+import {raceWithTimeout} from './utils/raceWithTimeout.js';
+import {normalizePageTarget} from './utils/target.js';
 import type {TaskQueue, TaskRunner} from './utils/TaskRunner.js';
 import {isAllowedUrl} from './utils/url.js';
 
@@ -79,8 +79,9 @@ export interface McpContextOptions {
   // Creates the context queue and the page queues.
   taskRunner: TaskRunner;
   // Returns the browser to use. Called by ensureBrowser(), so the browser
-  // connection is only established once a tool needs it.
-  getBrowser: () => Promise<Browser>;
+  // connection is only established once a tool needs it. The deadline, when
+  // provided, is a performance.now() timestamp.
+  getBrowser: (deadline?: number) => Promise<Browser>;
 }
 
 interface OptionGate {
@@ -138,19 +139,46 @@ const FEATURE_CONTROLLERS: readonly FeatureController[] = [
   },
 ];
 
-function getTargetSubtype(target: Target): string | undefined {
-  if ('subtype' in target && typeof target.subtype === 'function') {
-    const subtype: unknown = target.subtype();
-    return typeof subtype === 'string' ? subtype : undefined;
-  }
-  return undefined;
-}
-
 // Page ids are handed out from a process-wide counter so they stay unique
 // across all contexts, in particular across browser reconnects. An id issued
 // before a reconnect then fails to resolve instead of hitting an unrelated
 // page of the reconnected browser.
 let nextPageId = 1;
+
+// Chrome cannot cancel an extension install or uninstall, so this bounds only
+// how long we wait.
+const EXTENSION_OPERATION_TIMEOUT_MS = 30_000;
+
+function extensionTimeoutError(
+  action: 'install' | 'uninstall',
+  timeoutMs: number,
+): Error {
+  if (action === 'install') {
+    return new Error(
+      `Timed out after ${timeoutMs}ms waiting for Chrome to install the ` +
+        `extension. Chrome cannot cancel an in-flight install, so it may ` +
+        `still complete. Check list_extensions before retrying.`,
+    );
+  }
+  return new Error(
+    `Timed out after ${timeoutMs}ms waiting for Chrome to uninstall the ` +
+      `extension. Chrome cannot cancel an in-flight uninstall, so it may ` +
+      `still complete. Check list_extensions before retrying: if the ` +
+      `extension is already gone, a retry fails with "could not find ` +
+      `extension".`,
+  );
+}
+
+function raceExtensionOperation<T>(
+  operation: Promise<T>,
+  action: 'install' | 'uninstall',
+): Promise<T> {
+  return raceWithTimeout(operation, {
+    timeoutMs: EXTENSION_OPERATION_TIMEOUT_MS,
+    createError: () =>
+      extensionTimeoutError(action, EXTENSION_OPERATION_TIMEOUT_MS),
+  });
+}
 
 export class McpContext implements Context, BrowserlessContext {
   logger: Logger;
@@ -363,8 +391,8 @@ export class McpContext implements Context, BrowserlessContext {
    * changed since the last call (e.g. after a reconnect), all
    * browser-dependent state is rebuilt for the new browser.
    */
-  async ensureBrowser(): Promise<Browser> {
-    const browser = await this.#options.getBrowser();
+  async ensureBrowser(deadline?: number): Promise<Browser> {
+    const browser = await this.#options.getBrowser(deadline);
     if (browser === this.#browser && this.#browserReady) {
       // Joins a still pending initialization instead of handing out
       // half-initialized state.
@@ -629,7 +657,7 @@ export class McpContext implements Context, BrowserlessContext {
     } else {
       page = await this.browser.newPage({background});
     }
-    const mcpPage = this.#createMcpPage(page.target());
+    const mcpPage = this.#createMcpPage(normalizePageTarget(page.target()));
     await mcpPage.init({emulateFocus: true});
     this.selectPage(mcpPage);
     await this.createPagesSnapshot();
@@ -707,7 +735,9 @@ export class McpContext implements Context, BrowserlessContext {
     try {
       // @ts-expect-error use existing browser connection (internal Puppeteer API).
       const connection: Connection = this.browser._connection;
-      const {targetInfos} = await connection.send('Target.getTargets');
+      const {targetInfos} = await connection.send('Target.getTargets', {
+        filter: [{type: 'tab', exclude: false}, {}],
+      });
       return new Map(targetInfos.map(info => [info.targetId, info]));
     } catch (err) {
       this.logger?.('Failed to fetch target infos', err);
@@ -745,7 +775,7 @@ export class McpContext implements Context, BrowserlessContext {
 
   async getDevToolsData(page?: McpPage): Promise<DevToolsData | undefined> {
     const targetPage = page ?? this.#selectedPage;
-    if (!targetPage) {
+    if (!targetPage || targetPage.isUnloaded()) {
       return undefined;
     }
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -996,7 +1026,8 @@ export class McpContext implements Context, BrowserlessContext {
       this.#selectedPage.isClosed() ||
       !this.#isPageTarget(this.#selectedPage.target)
     ) {
-      if (pages[0]) {
+      const fallbackPage = pages.find(p => !p.isUnloaded()) ?? pages[0];
+      if (fallbackPage) {
         // Record the automatic change so the response can surface it. Skipped on
         // first connect, when there was no prior selection to replace.
         if (this.#selectedPage) {
@@ -1004,7 +1035,7 @@ export class McpContext implements Context, BrowserlessContext {
             wasClosed: this.#selectedPage.isClosed(),
           };
         }
-        this.#selectPage(pages[0]);
+        this.#selectPage(fallbackPage);
       } else if (this.#selectedPage) {
         const wasClosed = Boolean(this.#selectedPage.isClosed());
         if (!wasClosed) {
@@ -1015,7 +1046,11 @@ export class McpContext implements Context, BrowserlessContext {
       }
     }
 
-    if (this.#selectedPage && !this.#selectedPage.isClosed()) {
+    if (
+      this.#selectedPage &&
+      !this.#selectedPage.isClosed() &&
+      !this.#selectedPage.isUnloaded()
+    ) {
       // Automatic page snapshots must preserve real focus on untouched tabs.
       await this.#selectedPage.init({emulateFocus: false});
     }
@@ -1024,7 +1059,11 @@ export class McpContext implements Context, BrowserlessContext {
   }
 
   #isPageTarget(target: Target): boolean {
-    if (getTargetSubtype(target)) {
+    if (target.subtype() && !target.isUnloaded()) {
+      return false;
+    }
+    const type = target.type();
+    if (type === 'page' && normalizePageTarget(target) !== target) {
       return false;
     }
     const existingMcpPage =
@@ -1044,8 +1083,7 @@ export class McpContext implements Context, BrowserlessContext {
     ) {
       return false;
     }
-    const type = target.type();
-    if (type === 'page') {
+    if (type === 'tab' || type === 'page') {
       return true;
     }
     if (
@@ -1138,25 +1176,18 @@ export class McpContext implements Context, BrowserlessContext {
   }
 
   async installExtension(extensionPath: string): Promise<string> {
-    const extension = await Promise.race([
+    const extension = await raceExtensionOperation(
       this.browser.installExtension(extensionPath),
-      new Promise<never>((_, rej) =>
-        setTimeout(() => rej(new Error('Timeout installing extension')), 30000),
-      ),
-    ]);
+      'install',
+    );
     return extension.id;
   }
 
   async uninstallExtension(id: string): Promise<void> {
-    await Promise.race([
+    await raceExtensionOperation(
       this.browser.uninstallExtension(id),
-      new Promise<void>((_, rej) =>
-        setTimeout(
-          () => rej(new Error('Timeout uninstalling extension')),
-          30000,
-        ),
-      ),
-    ]);
+      'uninstall',
+    );
   }
 
   async triggerExtensionAction(id: string): Promise<void> {
@@ -1165,8 +1196,9 @@ export class McpContext implements Context, BrowserlessContext {
     if (!extension) {
       throw new Error(`Extension with ID ${id} not found.`);
     }
-    const page = this.getSelectedMcpPage().pptrPage;
-    await extension.triggerAction(page);
+    const selectedPage = this.getSelectedMcpPage();
+    await selectedPage.init({emulateFocus: true});
+    await extension.triggerAction(selectedPage.pptrPage);
   }
 
   listExtensions(): Promise<Map<string, Extension>> {

@@ -1,18 +1,19 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import {afterEach, describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
 import {TextSnapshot} from '../src/TextSnapshot.js';
 import type {TextSnapshotNode} from '../src/types.js';
 
-import {createMockAXNode, createMockMcpPage} from './mocks.js';
+import {
+  createMockAXNode,
+  createMockMcpPage,
+  createMockElementHandle,
+} from './mocks.js';
 import {html, withMcpContext} from './utils.js';
 
 describe('TextSnapshot', () => {
@@ -31,6 +32,166 @@ describe('TextSnapshot', () => {
     );
     await clock.tickAsync(10_000);
     await assertion;
+  });
+
+  it('filters the full compact snapshot to the selected root and releases its handle', async () => {
+    const page = createMockMcpPage();
+    page.uniqueBackendNodeIdToMcpId = new Map();
+    page.extraHandles = [];
+    const {handle} = createMockElementHandle();
+    handle.backendNodeId.resolves(1);
+    page.pptrPage.$.resolves(handle);
+    page.pptrPage.accessibility.snapshot.resolves(
+      createMockAXNode('RootWebArea', {
+        loaderId: '1',
+        children: [
+          createMockAXNode('navigation', {backendNodeId: 1, loaderId: '1'}),
+        ],
+      }),
+    );
+
+    const snapshot = await TextSnapshot.create(page, {selector: '#main-nav'});
+
+    assert.strictEqual(snapshot.root.role, 'navigation');
+    sinon.assert.calledOnceWithExactly(page.pptrPage.$, '#main-nav');
+    sinon.assert.calledOnceWithExactly(page.pptrPage.accessibility.snapshot, {
+      includeIframes: true,
+      interestingOnly: true,
+    });
+    sinon.assert.calledOnceWithExactly(handle.dispose);
+  });
+
+  it('does not suggest verbose mode for a selected element outside the subtree', async () => {
+    const page = createMockMcpPage();
+    page.uniqueBackendNodeIdToMcpId = new Map();
+    page.extraHandles = [];
+    const {handle} = createMockElementHandle();
+    handle.backendNodeId.resolves(1);
+    page.pptrPage.$.resolves(handle);
+    page.pptrPage.accessibility.snapshot.resolves(
+      createMockAXNode('RootWebArea', {
+        loaderId: '1',
+        children: [
+          createMockAXNode('button', {backendNodeId: 2}),
+          createMockAXNode('navigation', {backendNodeId: 1, loaderId: '1'}),
+        ],
+      }),
+    );
+
+    const snapshot = await TextSnapshot.create(page, {
+      selector: '#main-nav',
+      verbose: false,
+      devtoolsData: {cdpBackendNodeId: 2},
+    });
+
+    sinon.assert.calledOnceWithExactly(page.pptrPage.accessibility.snapshot, {
+      includeIframes: true,
+      interestingOnly: true,
+    });
+    assert.ok(snapshot.resolveCdpElementId(2));
+    assert.strictEqual(snapshot.verbose, false);
+    assert.strictEqual(snapshot.hasSelectedElement, false);
+    assert.strictEqual(snapshot.selectedElementUid, undefined);
+  });
+
+  describe('when the selector container is pruned', () => {
+    function setup() {
+      const page = createMockMcpPage();
+      page.uniqueBackendNodeIdToMcpId = new Map();
+      page.extraHandles = [];
+      const {handle} = createMockElementHandle();
+      handle.backendNodeId.resolves(1);
+      page.pptrPage.$.resolves(handle);
+      page.pptrPage.accessibility.snapshot.resolves(
+        createMockAXNode('RootWebArea', {
+          children: [2, 3, 4].map(backendNodeId =>
+            createMockAXNode('button', {backendNodeId}),
+          ),
+        }),
+      );
+      return page;
+    }
+
+    it('groups promoted children and suggests verbose mode for a pruned selection inside the subtree', async () => {
+      const page = setup();
+      page.pptrPage.cdpSession.send.resolves({
+        node: {
+          backendNodeId: 1,
+          children: [{backendNodeId: 2}],
+          shadowRoots: [{backendNodeId: 5, children: [{backendNodeId: 3}]}],
+        },
+      });
+      const snapshot = await TextSnapshot.create(page, {
+        selector: '#container',
+        devtoolsData: {cdpBackendNodeId: 5},
+      });
+      assert.strictEqual(snapshot.root.role, 'generic');
+      assert.deepStrictEqual(
+        snapshot.root.children.map(node => node.backendNodeId),
+        [2, 3],
+      );
+      assert.strictEqual(snapshot.hasSelectedElement, true);
+      assert.strictEqual(snapshot.selectedElementUid, undefined);
+      sinon.assert.calledOnceWithExactly(
+        page.pptrPage.cdpSession.send,
+        'DOM.describeNode',
+        {backendNodeId: 1, depth: -1, pierce: true},
+      );
+    });
+
+    it('reports no accessibility nodes for a selector with no exposed descendants', async () => {
+      const page = setup();
+      page.pptrPage.cdpSession.send.resolves({node: {backendNodeId: 1}});
+      await assert.rejects(
+        TextSnapshot.create(page, {selector: '#container'}),
+        /No accessibility nodes for selector "#container"/,
+      );
+    });
+
+    it('propagates DOM.describeNode failures for the selector', async () => {
+      const page = setup();
+      const error = new Error('Target closed');
+      page.pptrPage.cdpSession.send.rejects(error);
+      await assert.rejects(
+        TextSnapshot.create(page, {selector: '#container'}),
+        error,
+      );
+    });
+  });
+
+  it('rejects a missing selector without taking a full-page snapshot', async () => {
+    const page = createMockMcpPage();
+    page.pptrPage.$.resolves(null);
+    await assert.rejects(
+      TextSnapshot.create(page, {selector: '#missing'}),
+      /No element matches selector "#missing"/,
+    );
+    sinon.assert.notCalled(page.pptrPage.accessibility.snapshot);
+  });
+
+  it('releases the root handle when the accessibility snapshot fails', async () => {
+    const page = createMockMcpPage();
+    const {handle} = createMockElementHandle();
+    page.pptrPage.$.resolves(handle);
+    const error = new Error('Target closed');
+    page.pptrPage.accessibility.snapshot.rejects(error);
+    await assert.rejects(
+      TextSnapshot.create(page, {selector: '#main-nav'}),
+      error,
+    );
+    sinon.assert.calledOnceWithExactly(handle.dispose);
+  });
+
+  it('rejects a missing full accessibility tree', async () => {
+    const page = createMockMcpPage();
+    const {handle} = createMockElementHandle();
+    page.pptrPage.$.resolves(handle);
+    page.pptrPage.accessibility.snapshot.resolves(null);
+    await assert.rejects(
+      TextSnapshot.create(page, {selector: '#container'}),
+      /Failed to create accessibility snapshot/,
+    );
+    sinon.assert.calledOnceWithExactly(handle.dispose);
   });
 
   it('does not assign uids to nodes without backendNodeId', async () => {
@@ -138,6 +299,90 @@ describe('TextSnapshot', () => {
     });
   });
 
+  it('drops an unreadable retained handle even if disposal fails', async () => {
+    const page = createMockMcpPage();
+    const {handle} = createMockElementHandle();
+    handle.backendNodeId.rejects(
+      new Error(
+        'Protocol error (DOM.describeNode): Cannot find context with specified id',
+      ),
+    );
+    handle.dispose.rejects(new Error('Session closed'));
+    page.extraHandles = [handle];
+    page.uniqueBackendNodeIdToMcpId = new Map();
+    page.pptrPage.accessibility.snapshot.resolves(
+      createMockAXNode('RootWebArea', {loaderId: '1'}),
+    );
+
+    const snapshot = await TextSnapshot.create(page);
+
+    assert.strictEqual(snapshot.root.role, 'RootWebArea');
+    assert.deepStrictEqual(page.extraHandles, []);
+    sinon.assert.calledOnceWithExactly(handle.dispose);
+  });
+
+  it('releases extra handles only when navigation replaces the document', async () => {
+    await withMcpContext(async (_response, context) => {
+      const page = context.getSelectedMcpPage();
+      await page.pptrPage.goto(
+        'data:text/html,<div role="none"></div><button>Go</button>',
+      );
+      using handle = await page.pptrPage.$('div');
+      assert.ok(handle);
+      const dispose = sinon.spy(handle, 'dispose');
+      const id = await handle.backendNodeId();
+      const snapshot = await TextSnapshot.create(page, {
+        extraHandles: [handle],
+      });
+      page.textSnapshot = snapshot;
+      const uid = snapshot.resolveCdpElementId(id);
+      assert.ok(uid);
+
+      await page.pptrPage.evaluate(() => {
+        location.hash = 'section';
+      });
+      assert.strictEqual(page.textSnapshot, snapshot);
+      assert.strictEqual(
+        (await TextSnapshot.create(page)).resolveCdpElementId(id),
+        uid,
+      );
+
+      await page.pptrPage.reload();
+      sinon.assert.calledOnceWithExactly(dispose);
+      assert.strictEqual(page.textSnapshot, null);
+      assert.deepStrictEqual(page.extraHandles, []);
+      assert.strictEqual(page.uniqueBackendNodeIdToMcpId.size, 0);
+      const refreshed = await TextSnapshot.create(page);
+      assert.match(JSON.stringify(refreshed.root), /Go/);
+    });
+  });
+
+  it('prunes detached extra handles while retaining live ones', async () => {
+    await withMcpContext(async (_response, context) => {
+      const page = context.getSelectedMcpPage();
+      await page.pptrPage.setContent(
+        html`<div role="none"></div><span role="none"></span>`,
+      );
+      using removed = await page.pptrPage.$('div');
+      using retained = await page.pptrPage.$('span');
+      assert.ok(removed);
+      assert.ok(retained);
+      const id = await retained.backendNodeId();
+      const snapshot = await TextSnapshot.create(page, {
+        extraHandles: [removed, retained],
+      });
+      const uid = snapshot.resolveCdpElementId(id);
+      assert.ok(uid);
+
+      const dispose = sinon.spy(removed, 'dispose');
+      await removed.evaluate(element => element.remove());
+      const next = await TextSnapshot.create(page);
+      sinon.assert.calledOnceWithExactly(dispose);
+      assert.deepStrictEqual(page.extraHandles, [retained]);
+      assert.strictEqual(next.resolveCdpElementId(id), uid);
+    });
+  });
+
   it('keeps extra node UIDs usable after disposing action handles', async () => {
     await withMcpContext(async (_response, context) => {
       const page = context.getSelectedMcpPage();
@@ -175,6 +420,49 @@ describe('TextSnapshot', () => {
         ),
         '2',
       );
+    });
+  });
+
+  it('keeps retained extra handles outside the selected subtree out of the snapshot', async () => {
+    await withMcpContext(async (_response, context) => {
+      const page = context.getSelectedMcpPage();
+      await page.pptrPage.setContent(html`
+        <div
+          id="outside"
+          role="none"
+          ><button>Outside</button></div
+        >
+        <div id="component">
+          <div
+            id="inside"
+            role="none"
+            ><button>Inside</button></div
+          >
+          <button>Sibling</button></div
+        >
+      `);
+      const outside = await page.pptrPage.$('#outside');
+      const inside = await page.pptrPage.$('#inside');
+      assert.ok(outside);
+      assert.ok(inside);
+      page.extraHandles = [outside, inside];
+      const outsideId = await outside.backendNodeId();
+      const insideId = await inside.backendNodeId();
+
+      const snapshot = await TextSnapshot.create(page, {
+        selector: '#component',
+      });
+
+      const output = JSON.stringify(snapshot.root);
+      assert.match(output, /Sibling/);
+      assert.match(output, /Inside/);
+      assert.doesNotMatch(output, /Outside/);
+      assert.ok(snapshot.resolveCdpElementId(outsideId));
+      assert.ok(snapshot.resolveCdpElementId(insideId));
+      assert.deepStrictEqual(page.extraHandles, [outside, inside]);
+      assert.strictEqual(await outside.evaluate(el => el.id), 'outside');
+      const full = await TextSnapshot.create(page);
+      assert.ok(full.resolveCdpElementId(outsideId));
     });
   });
 

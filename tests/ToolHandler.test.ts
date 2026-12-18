@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import {ChildProcess} from 'node:child_process';
@@ -10,7 +8,6 @@ import {getEventListeners} from 'node:events';
 import path from 'node:path';
 import {afterEach, describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
-
 import sinon from 'sinon';
 
 import {ConfigLocator} from '../src/config/ConfigLocator.js';
@@ -32,9 +29,13 @@ import {TOOL_CALL_TIMEOUT_MS, ToolHandler} from '../src/ToolHandler.js';
 import {ToolCategory} from '../src/tools/categories.js';
 import {emulate} from '../src/tools/emulation.js';
 import {pressKey, typeText} from '../src/tools/input.js';
+import {mockNetwork} from '../src/tools/network.js';
+import {selectPage} from '../src/tools/pages.js';
+import {evaluateScript} from '../src/tools/script.js';
 import {
   defineBrowserlessTool,
   definePageTool,
+  defineTool,
   type AnyToolDefinition,
   type BrowserlessToolDefinition,
   type DefinedPageTool,
@@ -42,11 +43,9 @@ import {
   type ToolDefinition,
   type ToolConcurrency,
 } from '../src/tools/ToolDefinition.js';
-import {evaluateScript} from '../src/tools/script.js';
-import {mockNetwork} from '../src/tools/network.js';
-import {selectPage} from '../src/tools/pages.js';
 import {createTools} from '../src/tools/tools.js';
 import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
+
 import {createMockMcpContext, createMockMcpPage} from './mocks.js';
 import {getMockBrowser, settle, withMcpContext} from './utils.js';
 
@@ -248,7 +247,13 @@ describe('ToolHandler', () => {
           );
           sinon.assert.calledOnceWithExactly(
             nextRun,
-            mode === 'browserless' ? {params: args} : {params: args, page},
+            mode === 'browserless'
+              ? {params: args, signal: sinon.match.instanceOf(AbortSignal)}
+              : {
+                  params: args,
+                  page,
+                  signal: sinon.match.instanceOf(AbortSignal),
+                },
             responseHandle.firstCall.thisValue,
             context,
           );
@@ -527,6 +532,62 @@ describe('ToolHandler', () => {
       (await pause)[Symbol.dispose]();
       sinon.assert.calledOnceWithExactly(paused);
     });
+
+    const handlerModes: Array<'page' | 'browser' | 'browserless'> = [
+      'page',
+      'browser',
+      'browserless',
+    ];
+    for (const mode of handlerModes) {
+      it(`passes the request signal to the ${mode} tool handler`, async () => {
+        const config = parseConfig(['--no-page-id-routing']);
+        const run = sinon.stub().resolves();
+        const definition = {
+          name: 'signal_tool',
+          description: 'A tool that observes cancellation',
+          annotations: {category: ToolCategory.INPUT, readOnlyHint: true},
+          schema: {},
+          blockedByDialog: false,
+          verifyFilesSchema: {},
+          handler: run,
+        } satisfies Omit<
+          BrowserlessToolDefinition,
+          'browserless' | 'concurrency'
+        >;
+        const tool =
+          mode === 'page'
+            ? definePageTool(() => ({...definition, concurrency: 'page'}))(
+                config.resolved,
+              )
+            : mode === 'browser'
+              ? defineTool(() => ({...definition, concurrency: 'exclusive'}))(
+                  config.resolved,
+                )
+              : defineBrowserlessTool(() => definition)(config.resolved);
+        const page = createMockMcpPage();
+        const context = createMockMcpContext({selectedPage: page});
+        context.ensureBrowser.resolves(getMockBrowser());
+        sinon
+          .stub(McpResponse.prototype, 'handle')
+          .resolves({content: [], structuredContent: {}});
+        const controller = new AbortController();
+        const handler = new ToolHandler(
+          tool,
+          config,
+          async () => context,
+          sinon.spy(),
+        );
+        await handler.handle({}, {signal: controller.signal});
+        sinon.assert.calledOnceWithExactly(
+          run,
+          mode === 'page'
+            ? {params: {}, page, signal: controller.signal}
+            : {params: {}, signal: controller.signal},
+          sinon.match.instanceOf(McpResponse),
+          context,
+        );
+      });
+    }
 
     it('skips context for an already cancelled request', async () => {
       const getContext = sinon.stub().resolves(createMockMcpContext());
@@ -1647,7 +1708,7 @@ describe('ToolHandler', () => {
 
       sinon.assert.calledOnceWithExactly(
         toolHandler,
-        {params: {}},
+        {params: {}, signal: sinon.match.instanceOf(AbortSignal)},
         sinon.match.instanceOf(SlimMcpResponse),
         context,
       );
@@ -1664,7 +1725,7 @@ describe('ToolHandler', () => {
 
       sinon.assert.calledOnceWithExactly(
         toolHandler,
-        {params: {}},
+        {params: {}, signal: sinon.match.instanceOf(AbortSignal)},
         sinon.match(
           response =>
             response instanceof McpResponse &&
@@ -2709,6 +2770,7 @@ describe('ToolHandler', () => {
     );
 
     const clock = sinon.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+    sinon.stub(performance, 'now').returns(1_000);
     try {
       const resultPromise = toolHandler.handle({});
       await clock.tickAsync(TOOL_CALL_TIMEOUT_MS);
@@ -2718,6 +2780,10 @@ describe('ToolHandler', () => {
       assert.match(
         result.content[0].type === 'text' ? result.content[0].text : '',
         /timed out/,
+      );
+      sinon.assert.calledOnceWithExactly(
+        mockContext.ensureBrowser,
+        1_000 + TOOL_CALL_TIMEOUT_MS,
       );
       sinon.assert.calledOnce(abandonPendingBrowserAttemptSpy);
     } finally {
@@ -2855,7 +2921,10 @@ describe('ToolHandler', () => {
       );
       sinon.assert.calledOnceWithExactly(
         handler,
-        {params: {filePath: '/canonical/file.heapsnapshot'}},
+        {
+          params: {filePath: '/canonical/file.heapsnapshot'},
+          signal: sinon.match.instanceOf(AbortSignal),
+        },
         sinon.match.instanceOf(McpResponse),
         mockContext,
       );
@@ -3024,7 +3093,10 @@ describe('ToolHandler', () => {
       sinon.assert.notCalled(initialHandler);
       sinon.assert.calledOnceWithExactly(
         updatedHandler,
-        {params: {a: 'value', b: 'extra'}},
+        {
+          params: {a: 'value', b: 'extra'},
+          signal: sinon.match.instanceOf(AbortSignal),
+        },
         sinon.match.instanceOf(McpResponse),
         mockContext,
       );
@@ -3085,7 +3157,7 @@ describe('ToolHandler', () => {
       sinon.assert.notCalled(initialHandler);
       sinon.assert.calledOnceWithExactly(
         updatedHandler,
-        {params: {a: 'value'}},
+        {params: {a: 'value'}, signal: sinon.match.instanceOf(AbortSignal)},
         sinon.match.instanceOf(McpResponse),
         mockContext,
       );

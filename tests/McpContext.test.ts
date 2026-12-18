@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import fs from 'node:fs/promises';
@@ -10,35 +8,36 @@ import os from 'node:os';
 import path from 'node:path';
 import {describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
-
 import sinon from 'sinon';
 
 import {UncaughtError} from '../src/collectors/PageCollector.js';
 import {ExtensionItemStore} from '../src/collectors/ServiceWorkerCollector.js';
+import type {ServerConfig} from '../src/config/ServerConfig.js';
 import {NetworkFormatter} from '../src/formatters/NetworkFormatter.js';
 import {McpContext} from '../src/McpContext.js';
 import {McpPage} from '../src/McpPage.js';
 import {HeapSnapshotManager} from '../src/processors/HeapSnapshotManager.js';
-import {TaskRunner} from '../src/utils/TaskRunner.js';
-import {TextSnapshot} from '../src/TextSnapshot.js';
-import {
-  type Browser,
-  type HTTPResponse,
-  Locator,
-  ScreenRecorder,
-  type Target,
-  TargetType,
-} from '../src/third_party/browser.js';
 import {
   parseRawTraceBuffer,
   type TraceResult,
   traceResultIsSuccess,
 } from '../src/processors/PerformanceTrace.js';
+import {TextSnapshot} from '../src/TextSnapshot.js';
+import {
+  type Browser,
+  CdpScreenRecording,
+  type HTTPResponse,
+  Locator,
+  type Target,
+  TargetType,
+} from '../src/third_party/browser.js';
 import {resolveCanonicalPath} from '../src/utils/files.js';
 import {stableIdSymbol} from '../src/utils/id.js';
+import {normalizePageTarget} from '../src/utils/target.js';
+import {TaskRunner} from '../src/utils/TaskRunner.js';
 
-import type {ServerConfig} from '../src/config/ServerConfig.js';
 import {
+  createMockExtension,
   createMockHTTPRequest,
   createMockMcpWorker,
   createMockPuppeteerBrowser,
@@ -763,26 +762,27 @@ describe('McpContext', () => {
     });
   });
 
-  it('ignores prerender page targets and tab targets in createPagesSnapshot', async () => {
-    const regularTarget = createMockPuppeteerTarget({
+  it('ignores prerender page targets and child page targets of a tab in createPagesSnapshot', async () => {
+    const tabTarget = createMockPuppeteerTarget({
       url: 'https://example.com/',
+      type: TargetType.TAB,
+    });
+    const childPageTarget = createMockPuppeteerTarget({
+      url: 'https://example.com/',
+      parent: tabTarget,
     });
     const prerenderTarget = createMockPuppeteerTarget({
       url: 'https://example.com/prerendered',
       subtype: 'prerender',
+      parent: tabTarget,
     });
-    const tabTarget = createMockPuppeteerTarget({
-      url: 'https://example.com/',
-    });
-    // TODO: Use TargetType.TAB once Puppeteer exposes it publicly.
-    Object.assign(tabTarget, {type: () => 'tab'});
     const context = await createMockContext({
-      targets: [tabTarget, prerenderTarget, regularTarget],
+      targets: [tabTarget, prerenderTarget, childPageTarget],
     });
 
     const pages = context.getPages();
     assert.strictEqual(pages.length, 1);
-    assert.strictEqual(pages[0].target, regularTarget);
+    assert.strictEqual(pages[0].target, tabTarget);
     assert.ok(context.isPageSelected(pages[0]));
   });
 
@@ -874,7 +874,7 @@ describe('McpContext', () => {
     await withMcpContext(async (_response, context) => {
       const selectedPage = context.getSelectedMcpPage();
       const unselectedPptrPage = await context.browser.newPage();
-      const unselectedTarget = unselectedPptrPage.target();
+      const unselectedTarget = normalizePageTarget(unselectedPptrPage.target());
 
       await context.createPagesSnapshot();
 
@@ -2054,7 +2054,6 @@ describe('McpContext', () => {
     it('releases feature state when capabilities transition from enabled to disabled', async () => {
       const config = createMockServerConfig({
         memoryDebugging: true,
-        devtoolsComments: true,
       });
       const context = await createMockContext({config});
       const releaseScreencasts = sinon
@@ -2084,7 +2083,6 @@ describe('McpContext', () => {
     it('releases feature state when switching to slim mode', async () => {
       const config = createMockServerConfig({
         memoryDebugging: true,
-        devtoolsComments: true,
       });
       const context = await createMockContext({config});
       const releaseScreencasts = sinon
@@ -2110,7 +2108,6 @@ describe('McpContext', () => {
     it('does not release state of capabilities that stay enabled or stay disabled', async () => {
       const config = createMockServerConfig({
         memoryDebugging: false,
-        devtoolsComments: true,
       });
       const context = await createMockContext({config});
       const releaseScreencasts = sinon
@@ -2127,7 +2124,6 @@ describe('McpContext', () => {
 
       await updateConfig(config, context, {
         memoryDebugging: false,
-        devtoolsComments: true,
       });
 
       sinon.assert.notCalled(releaseScreencasts);
@@ -2141,7 +2137,7 @@ describe('McpContext', () => {
     it('stops and clears the screencast recording', async () => {
       const context = await createMockContext();
       const page = context.getSelectedMcpPage();
-      const recorder = sinon.createStubInstance(ScreenRecorder);
+      const recorder = sinon.createStubInstance(CdpScreenRecording);
       recorder.stop.resolves();
       page.setScreenRecorder({recorder, filePath: '/tmp/video.mp4'});
 
@@ -2154,8 +2150,8 @@ describe('McpContext', () => {
     it('clears the screencast recording when stopping fails', async () => {
       const context = await createMockContext();
       const page = context.getSelectedMcpPage();
-      const recorder = sinon.createStubInstance(ScreenRecorder);
-      recorder.stop.rejects(new Error('ffmpeg error'));
+      const recorder = sinon.createStubInstance(CdpScreenRecording);
+      recorder.stop.rejects(new Error('recorder error'));
       page.setScreenRecorder({recorder, filePath: '/tmp/video.mp4'});
 
       await context.releaseScreencasts();
@@ -2284,6 +2280,72 @@ describe('McpContext', () => {
     });
   });
 
+  describe('extension operation deadline', () => {
+    it('leaves no deadline timer pending after an install completes', async () => {
+      const browser = createMockPuppeteerBrowser();
+      browser.installExtension.resolves(createMockExtension({id: 'abcdef'}));
+      const context = await createMockContext({browser});
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+
+      const id = await context.installExtension('/tmp/extension');
+
+      assert.strictEqual(id, 'abcdef');
+      sinon.assert.calledOnceWithExactly(
+        browser.installExtension,
+        '/tmp/extension',
+      );
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it('leaves no deadline timer pending after an uninstall completes', async () => {
+      const browser = createMockPuppeteerBrowser();
+      browser.uninstallExtension.resolves();
+      const context = await createMockContext({browser});
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+
+      await context.uninstallExtension('abcdef');
+
+      sinon.assert.calledOnceWithExactly(browser.uninstallExtension, 'abcdef');
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it('reports an install past the deadline as possibly still completing', async () => {
+      const browser = createMockPuppeteerBrowser();
+      browser.installExtension.returns(new Promise(() => {}));
+      const context = await createMockContext({browser});
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+
+      const assertion = assert.rejects(
+        context.installExtension('/tmp/extension'),
+        /may still complete/,
+      );
+      await clock.runAllAsync();
+      await assertion;
+    });
+
+    it('reports an uninstall past the deadline with the retry hazard', async () => {
+      const browser = createMockPuppeteerBrowser();
+      browser.uninstallExtension.returns(new Promise(() => {}));
+      const context = await createMockContext({browser});
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+
+      const assertion = assert.rejects(
+        context.uninstallExtension('abcdef'),
+        /could not find extension/,
+      );
+      await clock.runAllAsync();
+      await assertion;
+    });
+  });
+
   describe('extensions', () => {
     const server = serverHooks();
 
@@ -2379,6 +2441,152 @@ describe('McpContext', () => {
           categoryExtensions: true,
         },
       );
+    });
+  });
+
+  describe('tab targets and unloaded tabs', () => {
+    it('deduplicates a tab target and its child page target', async () => {
+      const pptrPage = createMockPuppeteerPage();
+      const tabTarget = createMockPuppeteerTarget({
+        page: pptrPage,
+        type: TargetType.TAB,
+        url: 'https://example.com',
+      });
+      const childPageTarget = createMockPuppeteerTarget({
+        page: pptrPage,
+        type: TargetType.PAGE,
+        url: 'https://example.com',
+        parent: tabTarget,
+      });
+      const context = await createMockContext({
+        targets: [tabTarget, childPageTarget],
+      });
+
+      const pages = context.getPages();
+      assert.strictEqual(pages.length, 1);
+      assert.strictEqual(pages[0].target, tabTarget);
+      context.dispose();
+    });
+
+    it('reuses the tab target key in newPage() without creating duplicates', async () => {
+      const existingTab = createMockPuppeteerTarget({
+        type: TargetType.TAB,
+        url: 'https://existing.example.com',
+      });
+      const newPptrPage = createMockPuppeteerPage();
+      const newTabTarget = createMockPuppeteerTarget({
+        page: newPptrPage,
+        type: TargetType.TAB,
+        url: 'https://new.example.com',
+      });
+      const newChildPageTarget = createMockPuppeteerTarget({
+        page: newPptrPage,
+        type: TargetType.PAGE,
+        url: 'https://new.example.com',
+        parent: newTabTarget,
+      });
+      const browser = createMockPuppeteerBrowser();
+      const targets: Target[] = [existingTab];
+      browser.targets.callsFake(() => targets);
+      browser.newPage.callsFake(async () => {
+        targets.push(newTabTarget, newChildPageTarget);
+        browser.emit('targetcreated', newTabTarget);
+        browser.emit('targetcreated', newChildPageTarget);
+        return newPptrPage;
+      });
+
+      const context = await createMockContext({
+        browser,
+        targets,
+      });
+
+      const created = await context.newPage();
+
+      assert.strictEqual(created.target, newTabTarget);
+      assert.strictEqual(context.getPages().length, 2);
+      assert.strictEqual(
+        context.getPages().filter(p => p.target === newTabTarget).length,
+        1,
+      );
+      context.dispose();
+    });
+
+    it('exposes unloaded tab targets and prefers a loaded page for fallback selection', async () => {
+      const unloadedTab = createMockPuppeteerTarget({
+        type: TargetType.TAB,
+        url: 'https://unloaded.example.com',
+        isUnloaded: true,
+      });
+      const loadedTab = createMockPuppeteerTarget({
+        type: TargetType.TAB,
+        url: 'https://loaded.example.com',
+      });
+      const context = await createMockContext({
+        targets: [unloadedTab, loadedTab],
+      });
+
+      const pages = context.getPages();
+      assert.strictEqual(pages.length, 2);
+      assert.strictEqual(pages[0].target, unloadedTab);
+      assert.strictEqual(pages[0].isUnloaded(), true);
+      assert.strictEqual(pages[1].target, loadedTab);
+      assert.strictEqual(pages[1].isUnloaded(), false);
+      assert.strictEqual(context.getSelectedMcpPage().target, loadedTab);
+      sinon.assert.notCalled(unloadedTab.load);
+      sinon.assert.notCalled(unloadedTab.page);
+      context.dispose();
+    });
+
+    it('does not call init() on an unloaded tab during createPagesSnapshot()', async () => {
+      const unloadedTab = createMockPuppeteerTarget({
+        type: TargetType.TAB,
+        url: 'https://unloaded.example.com',
+        isUnloaded: true,
+      });
+      const context = await createMockContext({
+        targets: [unloadedTab],
+      });
+
+      assert.strictEqual(context.getPages().length, 1);
+      assert.strictEqual(context.getSelectedMcpPage().target, unloadedTab);
+      assert.strictEqual(context.getSelectedMcpPage().isUnloaded(), true);
+      sinon.assert.notCalled(unloadedTab.load);
+      sinon.assert.notCalled(unloadedTab.page);
+      sinon.assert.notCalled(unloadedTab.asPage);
+      context.dispose();
+    });
+
+    it('requests tab targets in getTargetInfos()', async () => {
+      const browser = createMockPuppeteerBrowser();
+      const send = sinon.stub().resolves({
+        targetInfos: [
+          {
+            targetId: 'tab-1',
+            type: 'tab',
+            title: 'Live Title',
+            url: 'https://example.com',
+            attached: true,
+            canAccessOpener: false,
+          },
+        ],
+      });
+      Object.defineProperty(browser, '_connection', {value: {send}});
+      const tabTarget = createMockPuppeteerTarget({
+        type: TargetType.TAB,
+        url: 'https://example.com',
+      });
+      const context = await createMockContext({
+        browser,
+        targets: [tabTarget],
+      });
+
+      const infos = await context.getTargetInfos();
+
+      sinon.assert.calledOnceWithExactly(send, 'Target.getTargets', {
+        filter: [{type: 'tab', exclude: false}, {}],
+      });
+      assert.strictEqual(infos.get('tab-1')?.title, 'Live Title');
+      context.dispose();
     });
   });
 });
