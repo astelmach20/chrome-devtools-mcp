@@ -40,7 +40,8 @@ observers, accessibility snapshots, or screenshots:
 - **Live agent activity indicator**: Displays a breathing viewport border glow
   and bottom-left `Working · <Action>` spinner while a tool is running,
   transitioning to `Agent active · Thinking…` between consecutive calls with an
-  adaptive timeout (20–45s based on observed turn cadence) that dismisses
+  adaptive timeout (10–45s, starting at 18s and scaling to 1.5× observed turn
+  cadence) that dismisses
   immediately if you click/type in the page or when the MCP session ends.
 - **Tab, page & debugging feedback**: Focus border sweeps on tab switches
   (`select_page`, `close_page`), viewport dimension/override badges for

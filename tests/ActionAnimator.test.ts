@@ -267,13 +267,13 @@ describe('ActionAnimator', () => {
       {
         kind: 'working_end',
         success: true,
-        thinkingTimeoutMs: 30_000,
+        thinkingTimeoutMs: 18_000,
       },
     );
 
-    // Simulate a 25s LLM thinking gap before the next tool call.
-    clock.tick(25_000);
-    await animator.animate({type: 'working_start', label: 'Fill'});
+    // Simulate a fast 2s agent cadence (e.g. Claude / Codex): adapts down to 10s floor.
+    clock.tick(2_000);
+    await animator.animate({type: 'working_start', label: 'Hover'});
     await animator.animate({type: 'working_end', success: true});
 
     sinon.assert.calledWithExactly(
@@ -283,7 +283,23 @@ describe('ActionAnimator', () => {
       {
         kind: 'working_end',
         success: true,
-        thinkingTimeoutMs: 33_750,
+        thinkingTimeoutMs: 10_000,
+      },
+    );
+
+    // Simulate a 25s deep-thinking gap: adapts up to 37.5s (1.5x).
+    clock.tick(25_000);
+    await animator.animate({type: 'working_start', label: 'Fill'});
+    await animator.animate({type: 'working_end', success: true});
+
+    sinon.assert.calledWithExactly(
+      pptrPage.evaluate.getCall(5),
+      sinon.match.func,
+      '__chrome_devtools_mcp_overlay__',
+      {
+        kind: 'working_end',
+        success: true,
+        thinkingTimeoutMs: 37_500,
       },
     );
 

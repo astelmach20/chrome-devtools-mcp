@@ -253,8 +253,8 @@ type OverlayCommand =
 
 const OVERLAY_HOST_ID = '__chrome_devtools_mcp_overlay__';
 const ANIMATION_TIMEOUT_MS = 1_500;
-const DEFAULT_THINKING_TIMEOUT_MS = 30_000;
-const MIN_THINKING_TIMEOUT_MS = 20_000;
+const DEFAULT_THINKING_TIMEOUT_MS = 18_000;
+const MIN_THINKING_TIMEOUT_MS = 10_000;
 const MAX_THINKING_TIMEOUT_MS = 45_000;
 const MAX_PREVIEW_GRAPHEMES = 36;
 const GRAPHEME_SEGMENTER = new Intl.Segmenter('en', {granularity: 'grapheme'});
@@ -2161,7 +2161,7 @@ export class ActionAnimator {
           const maxGap = Math.max(...this.#recentGapsMs);
           thinkingTimeoutMs = Math.min(
             MAX_THINKING_TIMEOUT_MS,
-            Math.max(MIN_THINKING_TIMEOUT_MS, Math.round(maxGap * 1.35)),
+            Math.max(MIN_THINKING_TIMEOUT_MS, Math.round(maxGap * 1.5)),
           );
         }
         return {
