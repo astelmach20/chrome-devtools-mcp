@@ -95,9 +95,30 @@ You can disable these update checks by setting the `CHROME_DEVTOOLS_MCP_NO_UPDAT
 
 ## Requirements
 
-- [Node.js](https://nodejs.org/) [LTS](https://github.com/nodejs/Release#release-schedule) version.
+- [Bun](https://bun.com/) v1.5+ (recommended for native linting, formatting,
+  typechecking, and AOT standalone binaries) or [Node.js](https://nodejs.org/)
+  [LTS](https://github.com/nodejs/Release#release-schedule) version.
 - [Chrome](https://www.google.com/chrome/) current stable version or newer.
-- [npm](https://www.npmjs.com/)
+
+## Bun v1.5 native toolchain & standalone AOT binaries
+
+This repository is configured with [`bunfig.toml`](./bunfig.toml) and
+[`tsconfig.bun.json`](./tsconfig.bun.json) to use Bun v1.5's native developer
+tools instead of slower Node-based tools:
+
+- **Typecheck**: `bun run typecheck` (`bun check -p tsconfig.bun.json` —
+  multi-threaded native TypeScript check across all `src/` and `tests/` files).
+- **Lint**: `bun run lint` / `bun run lint:fix` (`bun lint` — native linter).
+- **Format**: `bun run format` / `bun run check-format` (`bun fmt` —
+  Prettier-compatible native formatter configured in `bunfig.toml`).
+- **All-in-one check**: `bun run check` (runs `bun check`, `bun lint`, and
+  `bun fmt --check`).
+- **Standalone AOT native executables**: `bun run compile` runs
+  `bun compile --aot --trim` via `scripts/bun-compile.ts` to produce
+  self-contained `dist/chrome-devtools-mcp` and `dist/chrome-devtools` native
+  binaries with ~30ms MCP startup and embedded worker/issue-description assets.
+- **Fast unit tests**: `bun run test:bun` runs built unit test suites natively
+  under `bun test` (preloading `scripts/bun-test-setup.ts`).
 
 ## Getting started
 

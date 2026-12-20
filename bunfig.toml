@@ -1,0 +1,51 @@
+# Bun v1.5 native toolchain configuration (fmt, lint, test, install).
+# Matches the repository's Chromium / Prettier formatting and lint conventions
+# while running natively in Bun (~15ms lint, ~50ms format, ~550ms typecheck).
+
+[fmt]
+printWidth = 80
+tabWidth = 2
+bracketSpacing = false
+singleQuote = true
+trailingComma = "all"
+arrowParens = "avoid"
+singleAttributePerLine = true
+htmlWhitespaceSensitivity = "strict"
+endOfLine = "lf"
+ignorePatterns = [
+  "CHANGELOG.md",
+  "dist/**",
+  "out/**",
+  "build/**",
+  "build_overrides/**",
+  "buildtools/**",
+  "third_party/**",
+  "tests/fixtures/snapshot_diffs.js",
+  ".claude-plugin/plugin.json",
+  ".codex-plugin/plugin.json",
+  ".cursor-plugin/plugin.json",
+  ".github/plugin/plugin.json",
+  "gemini-extension.json",
+  "mcp.json",
+  "plugin.json",
+]
+
+[lint]
+ignorePatterns = [
+  "dist/**",
+  "out/**",
+  "build/**",
+  "build_overrides/**",
+  "buildtools/**",
+  "third_party/**",
+  "tests/fixtures/snapshot_diffs.js",
+]
+
+[lint.globals]
+chrome = "readonly"
+
+[lint.rules]
+"no-control-regex" = "off"
+
+[test]
+preload = ["./scripts/bun-test-setup.ts"]

@@ -1,0 +1,52 @@
+{
+  "compilerOptions": {
+    "module": "esnext",
+    "target": "es2023",
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable",
+      "ES2024.Promise",
+      "ESNext.Array",
+      "ESNext.Disposable",
+      "ESNext.Iterator",
+      "ESNext.Collection"
+    ],
+    "typeRoots": ["../node_modules/@types", "./node_modules/@types"],
+    "types": ["node"],
+    "moduleResolution": "bundler",
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "forceConsistentCasingInFileNames": true,
+    "noImplicitReturns": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "preserveConstEnums": true,
+    "useUnknownInCatchVariables": false,
+    "declaration": true,
+    "isolatedDeclarations": true,
+    "disableSourceOfProjectReferenceRedirect": true,
+    "noEmit": true,
+    "rootDirs": [".", "../out/Default/gen/for_agents"]
+  },
+  "include": [
+    "src/**/*.ts",
+    "tests/**/*.ts",
+    "../front_end/legacy/legacy-defs.d.ts",
+    "../front_end/global_typings/global_defs.d.ts"
+  ],
+  "exclude": [
+    "src/third_party/**",
+    "tests/resultsink-reporter*.ts",
+    "tests/run-tests*.ts"
+  ],
+  "references": [
+    {
+      "path": "../out/Default/gen/for_agents/src/config/cli_options-tsconfig.ref.json"
+    },
+    {
+      "path": "../out/Default/gen/for_agents/src/third_party/third_party-tsconfig.ref.json"
+    }
+  ]
+}

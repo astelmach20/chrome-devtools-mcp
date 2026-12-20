@@ -6,28 +6,43 @@ GitHub (`ChromeDevTools/chrome-devtools-mcp`) by Copybara.
 
 ## Commands
 
-Run `npm run <script>` commands **from the `for_agents/` directory**. Run `./dt`
-and `git cl` commands **from the `devtools-frontend` repository root**.
+Run `bun run <script>` (or `npm run <script>`) commands **from the `for_agents/`
+directory**. Run `./dt` and `git cl` commands **from the `devtools-frontend`
+repository root**.
 
-- **Build & typecheck**: `npm run build` (runs `autoninja -C ../out/Default for_agents`).
-  Update the relevant `BUILD.gn` under `src/` or `tests/` whenever adding,
-  renaming, or removing `.ts` files.
-- **Run all tests**: `npm run test` (or `./dt test for_agents/tests` from the
-  repo root).
-- **Run a single test file**: `npm run test tests/McpContext.test.ts` (or
-  `./dt test for_agents/tests/McpContext.test.ts` from the repo root).
-- **Lint & format (autofix)**: `npm run format` (runs root ESLint via
-  `../scripts/lint/run_lint_check.mjs` and Prettier; you can also run
-  `./dt lint for_agents` from the repo root for ESLint).
-- **Lint & format (check only)**: `npm run check-format`. `PRESUBMIT.py` runs
-  both ESLint (via `CheckDevToolsLint`) and `for_agents` Prettier automatically
-  on `for_agents/` changes (`git cl presubmit -u --force` from the repo root).
-- **Regenerate docs / CLI / metrics**: `npm run gen` after changing a tool
-  schema, tool description, or CLI option; commit the generated files.
-- **Update npm dependencies**: `for_agents/node_modules/` is a pinned GCS
-  archive. Use `./dt install-deps --target for_agents --upload` from the repo
-  root instead of bare `npm install` so `DEPS` is updated alongside
-  `for_agents/package.json` and `for_agents/package-lock.json`.
+- **Fast Bun v1.5 checks (default)**:
+  - **All-in-one check**: `bun run check` (`bun check -p tsconfig.bun.json`,
+    `bun lint --quiet`, and `bun fmt --check` — completes in under 1 second).
+  - **Typecheck**: `bun run typecheck` (`bun check -p tsconfig.bun.json`,
+    multi-threaded native TypeScript checker with `strict` and
+    `isolatedDeclarations`).
+  - **Lint & format (autofix)**: `bun run format` (`bun lint --fix && bun fmt`,
+    configured via `bunfig.toml` to match `prettier.config.js`).
+  - **Lint & format (check only)**: `bun run check-format`.
+  - **Standalone AOT native binaries**: `bun run compile` (uses Bun v1.5
+    `bun compile --aot --trim` via `scripts/bun-compile.ts` to emit standalone
+    `dist/chrome-devtools-mcp` and `dist/chrome-devtools` executables with
+    embedded issue descriptions and worker bundles).
+  - **Fast unit tests**: `bun test ../out/Default/gen/for_agents/tests/<file>.test.js`
+    (automatically preloads `scripts/bun-test-setup.ts` via `bunfig.toml`).
+- **GN build & DevTools presubmit parity**:
+  - **Build**: `bun run build` (runs `autoninja -C ../out/Default for_agents`).
+    Update the relevant `BUILD.gn` under `src/` or `tests/` whenever adding,
+    renaming, or removing `.ts` files.
+  - **Run all tests**: `bun run test` (or `./dt test for_agents/tests` from the
+    repo root).
+  - **Run a single test file**: `bun run test tests/McpContext.test.ts` (or
+    `./dt test for_agents/tests/McpContext.test.ts` from the repo root).
+  - **DevTools ESLint + Prettier**: `bun run format:devtools` /
+    `bun run check-format:devtools`. `PRESUBMIT.py` runs both ESLint (via
+    `CheckDevToolsLint`) and `for_agents` Prettier automatically on
+    `for_agents/` changes (`git cl presubmit -u --force` from the repo root).
+  - **Regenerate docs / CLI / metrics**: `bun run gen` after changing a tool
+    schema, tool description, or CLI option; commit the generated files.
+  - **Update npm dependencies**: `for_agents/node_modules/` is a pinned GCS
+    archive. Use `./dt install-deps --target for_agents --upload` from the repo
+    root instead of bare `npm install` so `DEPS` is updated alongside
+    `for_agents/package.json` and `for_agents/package-lock.json`.
 
 ## Architecture & Third-Party Bundles
 
