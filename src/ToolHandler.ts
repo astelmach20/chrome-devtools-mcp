@@ -57,6 +57,26 @@ import {isLocalBrowserEndpoint} from './utils/url.js';
  */
 export {TOOL_CALL_TIMEOUT_MS};
 
+const WORKING_INDICATOR_EXCLUDED_TOOLS = new Set([
+  'lighthouse_audit',
+  'performance_analyze_custom_track',
+  'performance_analyze_insight',
+  'performance_start_trace',
+  'performance_stop_trace',
+  'screencast_start',
+  'screencast_stop',
+  'take_heapsnapshot',
+  'take_screenshot',
+]);
+
+function formatWorkingToolLabel(toolName: string): string {
+  return toolName
+    .split('_')
+    .filter(Boolean)
+    .map(part => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
 class ToolCallTimeoutError extends Error {}
 
 type ResponseFactory = (
@@ -428,15 +448,33 @@ export class ToolHandler {
         if (tool.blockedByDialog) {
           page.throwIfDialogOpen();
         }
-        await tool.handler(
-          {
-            params,
-            page,
-            signal,
-          },
-          response,
-          context,
-        );
+        const showWorking = !WORKING_INDICATOR_EXCLUDED_TOOLS.has(tool.name);
+        if (showWorking) {
+          await page.animateAction(
+            {type: 'working_start', label: formatWorkingToolLabel(tool.name)},
+            {signal},
+          );
+        }
+        let toolSucceeded = false;
+        try {
+          await tool.handler(
+            {
+              params,
+              page,
+              signal,
+            },
+            response,
+            context,
+          );
+          toolSucceeded = true;
+        } finally {
+          if (showWorking && !signal.aborted && !page.isClosed()) {
+            await page.animateAction({
+              type: 'working_end',
+              success: toolSucceeded,
+            });
+          }
+        }
       } else {
         await tool.handler(
           {

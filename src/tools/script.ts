@@ -5,7 +5,13 @@
 import {pathToFileURL} from 'node:url';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
-import type {Frame, JSHandle, Page, WebWorker} from '../third_party/browser.js';
+import type {
+  ElementHandle,
+  Frame,
+  JSHandle,
+  Page,
+  WebWorker,
+} from '../third_party/browser.js';
 import {zod} from '../third_party/index.js';
 import {raceWithSignal} from '../utils/raceWithSignal.js';
 
@@ -184,6 +190,7 @@ Example with arguments: \`(el) => el.innerText\`
         const page: Page = mcpPage.pptrPage;
 
         const args: Array<JSHandle<unknown>> = [];
+        const elementHandles: Array<ElementHandle<Element>> = [];
         using stack = new DisposableStack();
 
         const frames = new Set<Frame>();
@@ -192,30 +199,50 @@ Example with arguments: \`(el) => el.innerText\`
           frames.add(handle.frame);
           stack.use(handle);
           args.push(handle);
+          elementHandles.push(handle);
         }
 
         const evaluatable = await getPageOrFrame(page, frames);
 
         // ToolHandler hands over the page of page-scoped tools only.
         response.includeConsoleErrorsFrom(mcpPage);
-        const result = await mcpPage.waitForEventsAfterAction(
-          async () => {
-            await performEvaluation(
-              evaluatable,
-              source,
-              format,
-              args,
-              response,
-              {
-                filePath,
-                context,
-                signal: request.signal,
-              },
-            );
-          },
-          {handleDialog: dialogAction ?? 'accept', waitForStableDom},
+        await mcpPage.animateAction(
+          {type: 'working_start', label: 'Evaluate Script'},
+          {signal: request.signal},
         );
-        response.attachWaitForResult(result);
+        await mcpPage.animateAction(
+          {type: 'script', elements: elementHandles},
+          {signal: request.signal},
+        );
+        let scriptSucceeded = false;
+        try {
+          const result = await mcpPage.waitForEventsAfterAction(
+            async () => {
+              await performEvaluation(
+                evaluatable,
+                source,
+                format,
+                args,
+                response,
+                {
+                  filePath,
+                  context,
+                  signal: request.signal,
+                },
+              );
+            },
+            {handleDialog: dialogAction ?? 'accept', waitForStableDom},
+          );
+          scriptSucceeded = true;
+          response.attachWaitForResult(result);
+        } finally {
+          if (!request.signal?.aborted && !mcpPage.isClosed()) {
+            await mcpPage.animateAction({
+              type: 'working_end',
+              success: scriptSucceeded,
+            });
+          }
+        }
       },
     };
   },

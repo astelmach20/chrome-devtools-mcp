@@ -556,6 +556,7 @@ export type ContextPage = Readonly<{
   clearDialog(): void;
   throwIfDialogOpen(): void;
   setLogpoints(logpoints: LogpointOptions[]): Promise<Logpoint[]>;
+  getTitle(): string;
   isClosed(): boolean;
   isUnloaded(): boolean;
   getScreenRecorder(): ScreenRecorderData | null;

@@ -154,6 +154,11 @@ export const executeThirdPartyDeveloperTool: PageToolFactory = definePageTool(
         );
       }
 
+      await request.page.animateAction({
+        type: 'status',
+        label: `Tool · ${toolName}`,
+        tone: 'accent',
+      });
       await request.page.executeThirdPartyDeveloperTool(
         toolName,
         params,

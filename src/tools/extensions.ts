@@ -108,6 +108,15 @@ export const triggerExtensionAction: ToolFactory = defineTool(() => ({
   handler: async (request, response, context) => {
     const {id} = request.params;
     await context.triggerExtensionAction(id);
+    try {
+      await context.getSelectedMcpPage().animateAction({
+        type: 'status',
+        label: 'Extension Action',
+        tone: 'accent',
+      });
+    } catch {
+      // No selected page to animate.
+    }
     response.appendResponseLine(`Extension action triggered for ID ${id}`);
   },
 }));

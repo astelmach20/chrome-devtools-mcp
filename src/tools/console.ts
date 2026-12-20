@@ -101,6 +101,11 @@ export const listConsoleMessages: PageToolFactory = definePageTool(
       concurrency: 'page',
       verifyFilesSchema: {},
       handler: async (request, response) => {
+        await request.page.animateAction({
+          type: 'status',
+          label: 'Reading Console',
+          tone: 'info',
+        });
         response.setIncludeConsoleData(true, {
           pageSize: request.params.pageSize,
           pageIdx: request.params.pageIdx,
@@ -145,6 +150,11 @@ export const getConsoleMessage: PageToolFactory = definePageTool(
     concurrency: 'page',
     verifyFilesSchema: {},
     handler: async (request, response) => {
+      await request.page.animateAction({
+        type: 'status',
+        label: `Console · #${request.params.msgid}`,
+        tone: 'info',
+      });
       response.attachConsoleMessage(request.params.msgid, {
         serviceWorkerId: request.params.serviceWorkerId,
       });

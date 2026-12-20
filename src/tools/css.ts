@@ -52,6 +52,19 @@ Results are paginated (10 entries per page by default); use pageIdx to page thro
   verifyFilesSchema: {},
   handler: async (request, response) => {
     const styles = await request.page.getCssStylesForUid(request.params.uid);
+    try {
+      using handle = await request.page.getElementByUid(request.params.uid);
+      await request.page.animateAction({
+        type: 'inspect',
+        element: handle,
+        label: 'Inspect · CSS',
+      });
+    } catch {
+      await request.page.animateAction({
+        type: 'inspect',
+        label: 'Inspect · CSS',
+      });
+    }
     response.setIncludeCssStyles(styles, {
       uid: request.params.uid,
       pageSize: request.params.pageSize,

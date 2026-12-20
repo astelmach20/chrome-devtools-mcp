@@ -20,6 +20,40 @@ automation, in-depth debugging, and performance analysis.
 - **Reliable automation**. Uses
   [puppeteer](https://github.com/puppeteer/puppeteer) to automate actions in
   Chrome and automatically wait for action results.
+- **Visual action & cursor animations**: Renders a non-intrusive Shadow DOM
+  cursor, click/hover/drag/typing/keycap/screenshot/snapshot/tab-switch
+  feedback, and a live working/thinking activity indicator in visible Chrome.
+
+## Action animations
+
+When running in visible (headed) Chrome, `chrome-devtools-mcp` renders a
+non-intrusive Shadow DOM overlay on `document.documentElement` (outside
+`document.body`, `pointer-events: none`, `aria-hidden="true"`, `inert`) so you
+can follow everything the agent is doing without affecting DOM mutation
+observers, accessibility snapshots, or screenshots:
+
+- **Animated cursor & input feedback**: Smooth curved cursor glides with
+  motion trails, click/double-click ripples, hover highlights, input fill
+  shimmer (password inputs automatically masked as `••••••`), typing preview
+  HUD, 3D keycap HUD for `press_key`, dashed SVG drag-and-drop curves, and file
+  upload animations.
+- **Live agent activity indicator**: Displays a breathing viewport border glow
+  and bottom-left `Working · <Action>` spinner while a tool is running,
+  transitioning to `Agent active · Thinking…` between consecutive calls with an
+  adaptive timeout (20–45s based on observed turn cadence) that dismisses
+  immediately if you click/type in the page or when the MCP session ends.
+- **Tab, page & debugging feedback**: Focus border sweeps on tab switches
+  (`select_page`, `close_page`), viewport dimension/override badges for
+  `resize_page` and `emulate`, dialog accept/dismiss pills, element highlights
+  for `evaluate_script` / `get_css_styles` / `reveal_in_devtools`, radar
+  scanlines for `take_snapshot`, and camera shutter + viewfinder brackets for
+  `take_screenshot` (the overlay is hidden during capture so screenshots stay
+  clean).
+- **Zero benchmark interference**: Animations are automatically suppressed
+  while a performance trace is active or during Lighthouse audits.
+- **Configuration**: Enabled by default in visible mode and disabled in
+  `--headless` mode. Override explicitly with `--action-animations` (useful for
+  headless screencasts) or `--no-action-animations`.
 
 ## Disclaimers
 

@@ -961,7 +961,8 @@ export class McpPage implements ContextPage {
     if (
       !this.#config.resolved.actionAnimations ||
       this.isClosed() ||
-      this.getDialog()
+      this.getDialog() ||
+      this.isRunningPerformanceTrace()
     ) {
       return;
     }

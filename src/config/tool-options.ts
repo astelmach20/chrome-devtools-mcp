@@ -28,7 +28,7 @@ export const toolOptions: ToolOptions = {
     type: 'boolean',
     default: true,
     description:
-      'Show animated cursor and visual feedback overlays on the page during browser actions (clicks, hovers, typing, drags, navigation, screenshots, snapshots, and waits). Defaults to true in visible mode and false in --headless mode.',
+      'Show animated cursor, live working/thinking indicator, and visual feedback overlays on the page during browser actions (clicks, hovers, typing, drags, uploads, tab switches, resizes, emulation, dialogs, scripts, inspection, navigation, screenshots, snapshots, and waits). Automatically hidden during screenshots and suppressed during performance traces. Defaults to true in visible mode and false in --headless mode.',
     defaultDescription: 'true unless --headless is set',
     reloadable: true,
   },

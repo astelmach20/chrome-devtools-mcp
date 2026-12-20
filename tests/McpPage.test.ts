@@ -2943,6 +2943,11 @@ describe('McpPage action animations', () => {
     await mcpPage.animateAction({type: 'snapshot'});
     sinon.assert.calledOnce(animate);
 
+    mcpPage.clearDialog();
+    mcpPage.setIsRunningPerformanceTrace(true);
+    await mcpPage.animateAction({type: 'snapshot'});
+    sinon.assert.calledOnce(animate);
+
     mcpPage.dispose();
     sinon.assert.calledOnce(dispose);
   });

@@ -135,6 +135,34 @@ export const emulate: PageToolFactory = definePageTool(() => ({
   handler: async (request, response) => {
     const page = request.page;
     await page.emulate(request.params);
+    const parts: string[] = [];
+    if (request.params.colorScheme && request.params.colorScheme !== 'auto') {
+      parts.push(request.params.colorScheme === 'dark' ? 'Dark' : 'Light');
+    }
+    if (request.params.viewport) {
+      parts.push(
+        `${request.params.viewport.width}×${request.params.viewport.height}`,
+      );
+    }
+    if (request.params.networkConditions) {
+      parts.push(request.params.networkConditions);
+    }
+    if (
+      request.params.cpuThrottlingRate &&
+      request.params.cpuThrottlingRate > 1
+    ) {
+      parts.push(`CPU ${request.params.cpuThrottlingRate}×`);
+    }
+    if (request.params.geolocation) {
+      parts.push('Geo');
+    }
+    if (request.params.userAgent) {
+      parts.push('UA');
+    }
+    await page.animateAction({
+      type: 'emulate',
+      summary: parts.length > 0 ? parts.join(' · ') : 'Reset',
+    });
     response.appendResponseLine('Emulation configured successfully');
   },
 }));

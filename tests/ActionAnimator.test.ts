@@ -241,6 +241,138 @@ describe('ActionAnimator', () => {
     sinon.assert.calledOnce(pptrPage.off);
   });
 
+  it('tracks adaptive thinking timeout and clears working indicator on dispose', async () => {
+    const clock = sinon.useFakeTimers({now: 1000, toFake: ['Date']});
+    const pptrPage = createMockPuppeteerPage();
+    pptrPage.isClosed.returns(false);
+    pptrPage.evaluate.resolves(null);
+
+    const animator = new ActionAnimator(pptrPage);
+    await animator.animate({type: 'working_start', label: 'Click'});
+    await animator.animate({type: 'working_end', success: true});
+
+    sinon.assert.calledWithExactly(
+      pptrPage.evaluate.getCall(0),
+      sinon.match.func,
+      '__chrome_devtools_mcp_overlay__',
+      {
+        kind: 'working_start',
+        label: 'Working · Click',
+      },
+    );
+    sinon.assert.calledWithExactly(
+      pptrPage.evaluate.getCall(1),
+      sinon.match.func,
+      '__chrome_devtools_mcp_overlay__',
+      {
+        kind: 'working_end',
+        success: true,
+        thinkingTimeoutMs: 30_000,
+      },
+    );
+
+    // Simulate a 25s LLM thinking gap before the next tool call.
+    clock.tick(25_000);
+    await animator.animate({type: 'working_start', label: 'Fill'});
+    await animator.animate({type: 'working_end', success: true});
+
+    sinon.assert.calledWithExactly(
+      pptrPage.evaluate.getCall(3),
+      sinon.match.func,
+      '__chrome_devtools_mcp_overlay__',
+      {
+        kind: 'working_end',
+        success: true,
+        thinkingTimeoutMs: 33_750,
+      },
+    );
+
+    pptrPage.evaluate.resetHistory();
+    animator.dispose();
+    sinon.assert.calledOnce(pptrPage.evaluate);
+  });
+
+  it('formats tab_focus, resize, emulate, dialog, script, inspect, and status commands', async () => {
+    const pptrPage = createMockPuppeteerPage();
+    pptrPage.isClosed.returns(false);
+    pptrPage.evaluate.resolves(null);
+    const {handle} = createMockElementHandle();
+    Object.defineProperty(handle, 'frame', {
+      value: pptrPage.mainFrame(),
+      configurable: true,
+    });
+    handle.evaluate.resolves({
+      x: 40,
+      y: 20,
+      rect: {left: 0, top: 0, width: 80, height: 40},
+      isPassword: false,
+    });
+
+    const animator = new ActionAnimator(pptrPage);
+    await animator.animate({type: 'tab_focus', pageId: 2, title: 'Docs'});
+    await animator.animate({type: 'resize', width: 1280, height: 720});
+    await animator.animate({type: 'emulate', summary: 'Dark · Slow 3G'});
+    await animator.animate({type: 'dialog', action: 'accept'});
+    await animator.animate({type: 'script', elements: [handle]});
+    await animator.animate({
+      type: 'inspect',
+      element: handle,
+      label: 'Inspect · CSS',
+    });
+    await animator.animate({
+      type: 'status',
+      label: 'Mock · /api/*',
+      tone: 'warning',
+    });
+
+    sinon.assert.calledWithExactly(
+      pptrPage.evaluate.getCall(0),
+      sinon.match.func,
+      '__chrome_devtools_mcp_overlay__',
+      {kind: 'tab_focus', label: 'Tab #2 · Docs', cursor: null},
+    );
+    sinon.assert.calledWithExactly(
+      pptrPage.evaluate.getCall(1),
+      sinon.match.func,
+      '__chrome_devtools_mcp_overlay__',
+      {kind: 'resize', label: 'Resize · 1280×720'},
+    );
+    sinon.assert.calledWithExactly(
+      pptrPage.evaluate.getCall(2),
+      sinon.match.func,
+      '__chrome_devtools_mcp_overlay__',
+      {kind: 'emulate', label: 'Emulate · Dark · Slow 3G'},
+    );
+    sinon.assert.calledWithExactly(
+      pptrPage.evaluate.getCall(3),
+      sinon.match.func,
+      '__chrome_devtools_mcp_overlay__',
+      {kind: 'dialog', label: '✓ Dialog Accepted', accepted: true},
+    );
+    sinon.assert.calledWithExactly(
+      pptrPage.evaluate.getCall(4),
+      sinon.match.func,
+      '__chrome_devtools_mcp_overlay__',
+      {kind: 'script', rects: [{left: 0, top: 0, width: 80, height: 40}]},
+    );
+    sinon.assert.calledWithExactly(
+      pptrPage.evaluate.getCall(5),
+      sinon.match.func,
+      '__chrome_devtools_mcp_overlay__',
+      {
+        kind: 'inspect',
+        rect: {left: 0, top: 0, width: 80, height: 40},
+        label: 'Inspect · CSS',
+      },
+    );
+    sinon.assert.calledWithExactly(
+      pptrPage.evaluate.getCall(6),
+      sinon.match.func,
+      '__chrome_devtools_mcp_overlay__',
+      {kind: 'status', label: 'Mock · /api/*', color: '#f59e0b'},
+    );
+  });
+
   it('mounts Shadow DOM overlay outside body and stays hidden from accessibility snapshots', async () => {
     await withMcpContext(
       async (response, context, args) => {

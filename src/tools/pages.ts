@@ -70,6 +70,11 @@ export const selectPage: ToolFactory = defineTool((args: ParsedArguments) => ({
     if (request.params.bringToFront) {
       await page.pptrPage.bringToFront();
     }
+    await page.animateAction({
+      type: 'tab_focus',
+      pageId: page.id,
+      title: page.getTitle(),
+    });
   },
 }));
 
@@ -89,13 +94,27 @@ export const closePage: ToolFactory = defineTool(() => ({
   concurrency: 'exclusive',
   verifyFilesSchema: {},
   handler: async (request, response, context) => {
+    let closed = false;
     try {
       await context.closePage(request.params.pageId);
+      closed = true;
     } catch (err) {
       if (err.message === CLOSE_PAGE_ERROR) {
         response.appendResponseLine(err.message);
       } else {
         throw err;
+      }
+    }
+    if (closed) {
+      try {
+        const selected = context.getSelectedMcpPage();
+        await selected.animateAction({
+          type: 'tab_focus',
+          pageId: selected.id,
+          title: selected.getTitle(),
+        });
+      } catch {
+        // No selected page to animate.
       }
     }
     response.setIncludePages(true);
@@ -415,6 +434,11 @@ export const resizePage: PageToolFactory = definePageTool(() => ({
       contentWidth: request.params.width,
       contentHeight: request.params.height,
     });
+    await page.animateAction({
+      type: 'resize',
+      width: request.params.width,
+      height: request.params.height,
+    });
 
     response.setIncludePages(true);
   },
@@ -470,6 +494,10 @@ export const handleDialog: PageToolFactory = definePageTool(() => ({
     }
 
     page.clearDialog();
+    await page.animateAction({
+      type: 'dialog',
+      action: request.params.action,
+    });
     response.setIncludePages(true);
   },
 }));

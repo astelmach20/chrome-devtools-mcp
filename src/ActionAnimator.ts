@@ -70,6 +70,46 @@ export type PageActionAnimation =
   | {
       type: 'wait_end';
       found: boolean;
+    }
+  | {
+      type: 'working_start';
+      label: string;
+    }
+  | {
+      type: 'working_end';
+      success: boolean;
+    }
+  | {
+      type: 'tab_focus';
+      pageId: number;
+      title?: string;
+    }
+  | {
+      type: 'resize';
+      width: number;
+      height: number;
+    }
+  | {
+      type: 'emulate';
+      summary: string;
+    }
+  | {
+      type: 'dialog';
+      action: 'accept' | 'dismiss';
+    }
+  | {
+      type: 'script';
+      elements?: Array<ElementHandle<Element>>;
+    }
+  | {
+      type: 'inspect';
+      element?: ElementHandle<Element>;
+      label: string;
+    }
+  | {
+      type: 'status';
+      label: string;
+      tone?: 'info' | 'accent' | 'success' | 'warning';
     };
 
 export interface Rect {
@@ -168,10 +208,54 @@ type OverlayCommand =
   | {
       kind: 'wait_end';
       found: boolean;
+    }
+  | {
+      kind: 'working_start';
+      label: string;
+    }
+  | {
+      kind: 'working_end';
+      success: boolean;
+      thinkingTimeoutMs: number;
+    }
+  | {
+      kind: 'tab_focus';
+      label: string;
+      cursor: Point | null;
+    }
+  | {
+      kind: 'resize';
+      label: string;
+    }
+  | {
+      kind: 'emulate';
+      label: string;
+    }
+  | {
+      kind: 'dialog';
+      label: string;
+      accepted: boolean;
+    }
+  | {
+      kind: 'script';
+      rects: Rect[];
+    }
+  | {
+      kind: 'inspect';
+      rect: Rect | null;
+      label: string;
+    }
+  | {
+      kind: 'status';
+      label: string;
+      color: string;
     };
 
 const OVERLAY_HOST_ID = '__chrome_devtools_mcp_overlay__';
 const ANIMATION_TIMEOUT_MS = 1_500;
+const DEFAULT_THINKING_TIMEOUT_MS = 30_000;
+const MIN_THINKING_TIMEOUT_MS = 20_000;
+const MAX_THINKING_TIMEOUT_MS = 45_000;
 const MAX_PREVIEW_GRAPHEMES = 36;
 const GRAPHEME_SEGMENTER = new Intl.Segmenter('en', {granularity: 'grapheme'});
 
@@ -579,6 +663,98 @@ async function executeOverlayCommandInPage(
       box-shadow: 0 4px 14px rgba(245, 158, 11, 0.5);
       z-index: 19;
     }
+    .working-frame {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 240ms ease, box-shadow 260ms ease;
+      z-index: 5;
+    }
+    .working-frame.active {
+      opacity: 1;
+      box-shadow: inset 0 0 0 2.5px rgba(59, 130, 246, 0.62),
+        inset 0 0 22px rgba(59, 130, 246, 0.14);
+      animation: agy-breathe 1.6s ease-in-out infinite;
+    }
+    .working-frame.thinking {
+      opacity: 0.72;
+      box-shadow: inset 0 0 0 2px rgba(99, 102, 241, 0.42),
+        inset 0 0 14px rgba(99, 102, 241, 0.09);
+      animation: agy-breathe 2.4s ease-in-out infinite;
+    }
+    .working-pill {
+      position: fixed;
+      left: 16px;
+      bottom: 16px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.9);
+      color: #f8fafc;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.3);
+      backdrop-filter: blur(8px);
+      opacity: 0;
+      transform: translateY(6px) scale(0.96);
+      transition: opacity 180ms ease, transform 180ms ease;
+      z-index: 28;
+    }
+    .working-pill.visible {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    .spinner {
+      width: 11px;
+      height: 11px;
+      border-radius: 999px;
+      border: 2px solid rgba(56, 189, 248, 0.25);
+      border-top-color: #38bdf8;
+      animation: agy-spin 0.75s linear infinite;
+      flex-shrink: 0;
+    }
+    .thinking-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: #818cf8;
+      box-shadow: 0 0 8px #818cf8;
+      animation: agy-pulse 1.3s ease-in-out infinite;
+      flex-shrink: 0;
+    }
+    .error-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: #f43f5e;
+      box-shadow: 0 0 8px #f43f5e;
+      flex-shrink: 0;
+    }
+    .focus-frame {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      box-sizing: border-box;
+      border: 3px solid #10b981;
+      box-shadow: inset 0 0 24px rgba(16, 185, 129, 0.22);
+      z-index: 18;
+    }
+    @keyframes agy-spin {
+      to { transform: rotate(360deg); }
+    }
+    @keyframes agy-breathe {
+      0%, 100% { opacity: 0.65; }
+      50% { opacity: 1; }
+    }
+    @keyframes agy-pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.72); }
+    }
   `;
 
   let host = document.getElementById(hostId);
@@ -603,6 +779,16 @@ async function executeOverlayCommandInPage(
     layer.id = 'effects-layer';
     shadow.appendChild(layer);
 
+    const workingFrame = document.createElement('div');
+    workingFrame.className = 'working-frame';
+    workingFrame.id = 'working-frame';
+    shadow.appendChild(workingFrame);
+
+    const workingPill = document.createElement('div');
+    workingPill.className = 'working-pill';
+    workingPill.id = 'working-pill';
+    shadow.appendChild(workingPill);
+
     const cursorWrap = document.createElement('div');
     cursorWrap.className = 'cursor-wrap';
     cursorWrap.id = 'cursor';
@@ -625,6 +811,8 @@ async function executeOverlayCommandInPage(
   }
 
   const effectsLayer = root.getElementById('effects-layer');
+  const workingFrame = root.getElementById('working-frame');
+  const workingPill = root.getElementById('working-pill');
   const cursorWrap = root.getElementById('cursor');
   const cursorSvg = cursorWrap?.querySelector('.cursor-svg');
   const badgeEl = root.getElementById('cursor-badge');
@@ -1378,6 +1566,203 @@ async function executeOverlayCommandInPage(
       }
       return null;
     }
+
+    case 'working_start': {
+      clearTimerAttr('workingTimer');
+      host.dataset['workingActive'] = '1';
+      if (workingFrame) {
+        workingFrame.classList.remove('thinking');
+        workingFrame.classList.add('active');
+      }
+      if (workingPill) {
+        workingPill.replaceChildren();
+        const spinner = document.createElement('span');
+        spinner.className = 'spinner';
+        const textNode = document.createElement('span');
+        textNode.textContent = command.label;
+        workingPill.appendChild(spinner);
+        workingPill.appendChild(textNode);
+        workingPill.classList.add('visible');
+      }
+      return null;
+    }
+
+    case 'working_end': {
+      clearTimerAttr('workingTimer');
+      delete host.dataset['workingActive'];
+      const clearWorkingUi = (): void => {
+        clearTimerAttr('workingTimer');
+        workingFrame?.classList.remove('active', 'thinking');
+        workingPill?.classList.remove('visible');
+      };
+      if (command.success) {
+        if (workingFrame) {
+          workingFrame.classList.remove('active');
+          workingFrame.classList.add('thinking');
+        }
+        if (workingPill) {
+          workingPill.replaceChildren();
+          const dot = document.createElement('span');
+          dot.className = 'thinking-dot';
+          const textNode = document.createElement('span');
+          textNode.textContent = 'Agent active · Thinking…';
+          workingPill.appendChild(dot);
+          workingPill.appendChild(textNode);
+          workingPill.classList.add('visible');
+        }
+        const onUserTakeover = (): void => {
+          if (host.dataset['workingActive'] === '1') {
+            return;
+          }
+          clearWorkingUi();
+          window.removeEventListener('pointerdown', onUserTakeover, true);
+          window.removeEventListener('keydown', onUserTakeover, true);
+        };
+        window.addEventListener('pointerdown', onUserTakeover, {
+          capture: true,
+          passive: true,
+        });
+        window.addEventListener('keydown', onUserTakeover, {
+          capture: true,
+          passive: true,
+        });
+        const id = window.setTimeout(() => {
+          window.removeEventListener('pointerdown', onUserTakeover, true);
+          window.removeEventListener('keydown', onUserTakeover, true);
+          if (host.dataset['workingActive'] === '1') {
+            return;
+          }
+          clearWorkingUi();
+        }, command.thinkingTimeoutMs);
+        host.dataset['workingTimer'] = String(id);
+      } else {
+        if (workingFrame) {
+          workingFrame.classList.remove('active', 'thinking');
+        }
+        if (workingPill) {
+          workingPill.replaceChildren();
+          const dot = document.createElement('span');
+          dot.className = 'error-dot';
+          const textNode = document.createElement('span');
+          textNode.textContent = 'Action failed';
+          workingPill.appendChild(dot);
+          workingPill.appendChild(textNode);
+          workingPill.classList.add('visible');
+        }
+        const id = window.setTimeout(() => {
+          if (host.dataset['workingActive'] === '1') {
+            return;
+          }
+          workingPill?.classList.remove('visible');
+        }, 1800);
+        host.dataset['workingTimer'] = String(id);
+      }
+      return null;
+    }
+
+    case 'tab_focus': {
+      if (command.cursor) {
+        setCurrentPos(command.cursor.x, command.cursor.y);
+        scheduleIdleDim();
+      }
+      const frame = document.createElement('div');
+      frame.className = 'focus-frame';
+      effectsLayer.appendChild(frame);
+      const anim = frame.animate(
+        [
+          {opacity: 0, transform: 'scale(1.01)'},
+          {opacity: 0.95, transform: 'scale(1)', offset: 0.25},
+          {opacity: 0, transform: 'scale(1)'},
+        ],
+        {
+          duration: 650,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          fill: 'forwards',
+        },
+      );
+      anim.onfinish = (): void => frame.remove();
+      showStatusPill('tab-pill', command.label, '#10b981', {autoHideMs: 1200});
+      return null;
+    }
+
+    case 'resize': {
+      const frame = document.createElement('div');
+      frame.className = 'focus-frame';
+      frame.style.borderColor = '#3b82f6';
+      frame.style.boxShadow = 'inset 0 0 22px rgba(59, 130, 246, 0.2)';
+      effectsLayer.appendChild(frame);
+      const anim = frame.animate(
+        [{opacity: 0}, {opacity: 0.9, offset: 0.25}, {opacity: 0}],
+        {duration: 600, easing: 'ease-out', fill: 'forwards'},
+      );
+      anim.onfinish = (): void => frame.remove();
+      showStatusPill('resize-pill', command.label, '#3b82f6', {
+        autoHideMs: 1200,
+      });
+      return null;
+    }
+
+    case 'emulate': {
+      const frame = document.createElement('div');
+      frame.className = 'focus-frame';
+      frame.style.borderColor = '#6366f1';
+      frame.style.boxShadow = 'inset 0 0 22px rgba(99, 102, 241, 0.2)';
+      effectsLayer.appendChild(frame);
+      const anim = frame.animate(
+        [{opacity: 0}, {opacity: 0.85, offset: 0.25}, {opacity: 0}],
+        {duration: 580, easing: 'ease-out', fill: 'forwards'},
+      );
+      anim.onfinish = (): void => frame.remove();
+      showStatusPill('emulate-pill', command.label, '#6366f1', {
+        autoHideMs: 1300,
+      });
+      return null;
+    }
+
+    case 'dialog': {
+      showStatusPill(
+        'dialog-pill',
+        command.label,
+        command.accepted ? '#10b981' : '#f59e0b',
+        {autoHideMs: 1100},
+      );
+      return null;
+    }
+
+    case 'script': {
+      for (const rect of command.rects) {
+        spawnHighlight(rect, {
+          borderColor: '#a855f7',
+          bgColor: 'rgba(168, 85, 247, 0.1)',
+          glowColor: 'rgba(168, 85, 247, 0.18)',
+          duration: 720,
+        });
+      }
+      showStatusPill('script-pill', '⚡ Script', '#a855f7', {autoHideMs: 850});
+      return null;
+    }
+
+    case 'inspect': {
+      if (command.rect) {
+        spawnHighlight(command.rect, {
+          borderColor: '#14b8a6',
+          bgColor: 'rgba(20, 184, 166, 0.12)',
+          glowColor: 'rgba(20, 184, 166, 0.2)',
+          duration: 820,
+        });
+      }
+      showStatusPill('inspect-pill', command.label, '#14b8a6', {
+        autoHideMs: 950,
+      });
+      return null;
+    }
+
+    case 'status': {
+      showStatusPill('action-status-pill', command.label, command.color, {
+        autoHideMs: 950,
+      });
+      return null;
+    }
   }
 }
 
@@ -1390,6 +1775,8 @@ export class ActionAnimator {
   #cursorPos: Point | null = null;
   #overlayMounted = false;
   #disposed = false;
+  #lastCallEndedAt?: number;
+  #recentGapsMs: number[] = [];
   #frameNavigatedHandler: (frame: Frame) => void;
 
   constructor(page: Page) {
@@ -1406,9 +1793,31 @@ export class ActionAnimator {
     if (this.#disposed) {
       return;
     }
+    const wasMounted = this.#overlayMounted;
     this.#disposed = true;
     this.#overlayMounted = false;
     this.#page.off('framenavigated', this.#frameNavigatedHandler);
+    if (wasMounted && !this.#page.isClosed()) {
+      void this.#page
+        .evaluate(hostId => {
+          const host = document.getElementById(hostId);
+          const root = host?.shadowRoot;
+          if (!host || !root) {
+            return;
+          }
+          delete host.dataset['workingActive'];
+          const raw = host.dataset['workingTimer'];
+          if (raw) {
+            window.clearTimeout(Number(raw));
+            delete host.dataset['workingTimer'];
+          }
+          root
+            .getElementById('working-frame')
+            ?.classList.remove('active', 'thinking');
+          root.getElementById('working-pill')?.classList.remove('visible');
+        }, OVERLAY_HOST_ID)
+        .catch(() => undefined);
+    }
   }
 
   async animate(
@@ -1427,15 +1836,17 @@ export class ActionAnimator {
       return;
     }
 
+    let succeeded = false;
     const updatedPos = await runBounded(
-      this.#page.evaluate(
-        executeOverlayCommandInPage,
-        OVERLAY_HOST_ID,
-        command,
-      ),
+      this.#page
+        .evaluate(executeOverlayCommandInPage, OVERLAY_HOST_ID, command)
+        .then(pos => {
+          succeeded = true;
+          return pos;
+        }),
       options?.signal,
     );
-    if (!this.#disposed) {
+    if (!this.#disposed && succeeded) {
       this.#overlayMounted = true;
       if (updatedPos) {
         this.#cursorPos = updatedPos;
@@ -1724,6 +2135,118 @@ export class ActionAnimator {
         return {
           kind: 'wait_end',
           found: action.found,
+        };
+      }
+
+      case 'working_start': {
+        if (this.#lastCallEndedAt !== undefined) {
+          const gap = Date.now() - this.#lastCallEndedAt;
+          if (gap > 500 && gap < 120_000) {
+            this.#recentGapsMs.push(gap);
+            if (this.#recentGapsMs.length > 5) {
+              this.#recentGapsMs.shift();
+            }
+          }
+        }
+        return {
+          kind: 'working_start',
+          label: `Working · ${truncateGraphemes(action.label, 26)}`,
+        };
+      }
+
+      case 'working_end': {
+        this.#lastCallEndedAt = Date.now();
+        let thinkingTimeoutMs = DEFAULT_THINKING_TIMEOUT_MS;
+        if (this.#recentGapsMs.length > 0) {
+          const maxGap = Math.max(...this.#recentGapsMs);
+          thinkingTimeoutMs = Math.min(
+            MAX_THINKING_TIMEOUT_MS,
+            Math.max(MIN_THINKING_TIMEOUT_MS, Math.round(maxGap * 1.35)),
+          );
+        }
+        return {
+          kind: 'working_end',
+          success: action.success,
+          thinkingTimeoutMs,
+        };
+      }
+
+      case 'tab_focus': {
+        const title = action.title
+          ? truncateGraphemes(action.title, 26)
+          : undefined;
+        return {
+          kind: 'tab_focus',
+          label: title
+            ? `Tab #${action.pageId} · ${title}`
+            : `Tab #${action.pageId} Active`,
+          cursor: this.#cursorPos,
+        };
+      }
+
+      case 'resize': {
+        return {
+          kind: 'resize',
+          label: `Resize · ${action.width}×${action.height}`,
+        };
+      }
+
+      case 'emulate': {
+        return {
+          kind: 'emulate',
+          label: `Emulate · ${truncateGraphemes(action.summary, 32)}`,
+        };
+      }
+
+      case 'dialog': {
+        return {
+          kind: 'dialog',
+          label:
+            action.action === 'accept'
+              ? '✓ Dialog Accepted'
+              : '✕ Dialog Dismissed',
+          accepted: action.action === 'accept',
+        };
+      }
+
+      case 'script': {
+        const rects: Rect[] = [];
+        for (const element of action.elements ?? []) {
+          const geom = await this.#resolveElementGeometry(element);
+          if (geom) {
+            rects.push(geom.rect);
+          }
+        }
+        return {
+          kind: 'script',
+          rects,
+        };
+      }
+
+      case 'inspect': {
+        const geom = action.element
+          ? await this.#resolveElementGeometry(action.element)
+          : undefined;
+        return {
+          kind: 'inspect',
+          rect: geom?.rect ?? null,
+          label: truncateGraphemes(action.label, 30),
+        };
+      }
+
+      case 'status': {
+        const color =
+          action.tone === 'success'
+            ? '#10b981'
+            : action.tone === 'warning'
+              ? '#f59e0b'
+              : action.tone === 'accent'
+                ? '#8b5cf6'
+                : '#0ea5e9';
+        return {
+          kind: 'status',
+          label: truncateGraphemes(action.label, 34),
+          color,
         };
       }
     }

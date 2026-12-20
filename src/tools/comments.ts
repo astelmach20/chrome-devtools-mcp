@@ -288,6 +288,24 @@ export const revealInDevtools: PageToolFactory = definePageTool(() => ({
       revealTarget,
     );
 
+    const revealLabel = panelName
+      ? `Reveal · ${panelName}`
+      : 'Reveal in DevTools';
+    if (uid && backendNodeId !== undefined) {
+      try {
+        using handle = await page.getElementByUid(uid);
+        await page.animateAction({
+          type: 'inspect',
+          element: handle,
+          label: revealLabel,
+        });
+      } catch {
+        await page.animateAction({type: 'inspect', label: revealLabel});
+      }
+    } else {
+      await page.animateAction({type: 'inspect', label: revealLabel});
+    }
+
     let targetDesc = '';
     if (uid && backendNodeId !== undefined) {
       targetDesc = ` (revealing element ${uid} [backend node ${backendNodeId}])`;

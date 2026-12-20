@@ -56,6 +56,11 @@ export const executeWebMcpTool: PageToolFactory = definePageTool(() => ({
       throw new Error(`Tool ${toolName} not found`);
     }
 
+    await request.page.animateAction({
+      type: 'status',
+      label: `WebMCP · ${toolName}`,
+      tone: 'accent',
+    });
     const {status, output, errorText, exception} = await tool.execute(input, {
       signal: request.signal,
     });

@@ -53,6 +53,14 @@ export const setLogpoints: PageToolFactory = definePageTool(() => ({
       throw error;
     }
     response.appendResponseLine(new LogpointFormatter(logpoints).toString());
+    await request.page.animateAction({
+      type: 'status',
+      label:
+        logpoints.length === 0
+          ? 'Logpoints Cleared'
+          : `Logpoints · ${logpoints.length} active`,
+      tone: 'accent',
+    });
     if (logpoints.length === 0) {
       return;
     }

@@ -108,6 +108,11 @@ export const listNetworkRequests: PageToolFactory = definePageTool(
       const reqid = data?.cdpRequestId
         ? request.page.resolveCdpRequestId(data.cdpRequestId)
         : undefined;
+      await request.page.animateAction({
+        type: 'status',
+        label: 'Inspecting Network',
+        tone: 'info',
+      });
       response.setIncludeNetworkRequests(true, {
         pageSize: request.params.pageSize,
         pageIdx: request.params.pageIdx,
@@ -171,6 +176,11 @@ export const getNetworkRequest: PageToolFactory = definePageTool(
         );
       }
       if (request.params.reqid) {
+        await request.page.animateAction({
+          type: 'status',
+          label: `Network · #${request.params.reqid}`,
+          tone: 'info',
+        });
         response.attachNetworkRequest(request.params.reqid, {
           requestFilePath: request.params.requestFilePath,
           responseFilePath: request.params.responseFilePath,
@@ -183,6 +193,11 @@ export const getNetworkRequest: PageToolFactory = definePageTool(
           ? request.page.resolveCdpRequestId(data.cdpRequestId)
           : undefined;
         if (reqid) {
+          await request.page.animateAction({
+            type: 'status',
+            label: `Network · #${reqid}`,
+            tone: 'info',
+          });
           response.attachNetworkRequest(reqid, {
             requestFilePath: request.params.requestFilePath,
             responseFilePath: request.params.responseFilePath,
@@ -346,6 +361,11 @@ export const mockNetwork: PageToolFactory = definePageTool(() => ({
         };
       }
       overrides = [await request.page.mockNetwork(input)];
+      await request.page.animateAction({
+        type: 'status',
+        label: `Mock · ${params.route ?? '*'}`,
+        tone: 'warning',
+      });
       response.appendResponseLine(
         'Network mock configured. Reload or navigate the page to apply it.',
       );
@@ -381,6 +401,14 @@ export const removeNetworkMock: PageToolFactory = definePageTool(() => ({
     const count = await request.page.removeNetworkMocks({
       urlPattern: request.params.route,
       resourceType: request.params.resourceType,
+    });
+    await request.page.animateAction({
+      type: 'status',
+      label:
+        count === 0
+          ? 'No Mocks Removed'
+          : `Removed ${count} ${count === 1 ? 'Mock' : 'Mocks'}`,
+      tone: 'info',
     });
     response.appendResponseLine(
       `Removed ${count} network ${count === 1 ? 'mock' : 'mocks'}.`,
